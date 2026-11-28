@@ -30,13 +30,7 @@ namespace WallpaperStudio
             workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
             workspace.Controls.Add(BuildWorkspaceHeader(), 0, 0);
 
-            var panes = Grid(3, 1, new Padding(0, 8, 0, 0));
-            panes.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 270));
-            panes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            panes.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 300));
-            panes.Controls.Add(BuildWorkspaceLibrary(), 0, 0);
-            panes.Controls.Add(BuildWorkspacePreview(), 1, 0);
-            panes.Controls.Add(BuildWorkspaceExport(), 2, 0);
+            var panes = new WorkspacePanes(BuildWorkspaceLibrary(), BuildWorkspacePreview(), BuildWorkspaceExport(), tips);
             workspace.Controls.Add(panes, 0, 1);
             workspace.Controls.Add(BuildWorkspaceFooter(), 0, 2);
             return workspace;
@@ -189,36 +183,41 @@ namespace WallpaperStudio
 
         private Control BuildWorkspaceExport()
         {
-            var panel = Grid(1, 12, new Padding(14));
+            var panel = Grid(1, 5, new Padding(14));
             panel.BackColor = Surface;
-            panel.Margin = new Padding(6, 0, 0, 0);
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 59));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 17));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
             panel.Controls.Add(CreateLabel("导出", 15, FontStyle.Bold, TextMain), 0, 0);
+
+            var scroll = new Panel { AutoScroll = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
+            var settings = Grid(1, 6, Padding.Empty);
+            settings.Dock = DockStyle.Top;
+            settings.Height = 253;
+            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
+            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+            settings.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             ConfigureDropDown(mode, "内置场景渲染");
-            panel.Controls.Add(SettingsRow(new[] { "渲染方式" }, new Control[] { mode }), 0, 1);
-            panel.Controls.Add(BuildResolutionRow(), 0, 2);
-            panel.Controls.Add(SettingsRow(new[] { "宽度（像素）", "高度（像素）" }, new Control[] { width, height }), 0, 3);
-            panel.Controls.Add(new Panel { Height = 1, Dock = DockStyle.Top, Margin = new Padding(0, 7, 0, 0), BackColor = Border }, 0, 4);
-            panel.Controls.Add(CreateLabel("时间与帧率", 11, FontStyle.Bold, TextMain), 0, 5);
+            settings.Controls.Add(SettingsRow(new[] { "渲染方式" }, new Control[] { mode }), 0, 0);
+            settings.Controls.Add(BuildResolutionRow(), 0, 1);
+            settings.Controls.Add(SettingsRow(new[] { "宽度（像素）", "高度（像素）" }, new Control[] { width, height }), 0, 2);
+            settings.Controls.Add(new Panel { Height = 1, Dock = DockStyle.Top, Margin = new Padding(0, 7, 0, 0), BackColor = Border }, 0, 3);
+            settings.Controls.Add(CreateLabel("时间与帧率", 11, FontStyle.Bold, TextMain), 0, 4);
             ConfigureFps();
-            panel.Controls.Add(SettingsRow(new[] { "输出帧率", "时长（秒）", "PNG 取帧" }, new Control[] { fps, seconds, frame }), 0, 6);
-            var caption = CreateLabel("MP4 仅导出画面。", 8.5F, FontStyle.Regular, TextMuted);
-            panel.Controls.Add(caption, 0, 9);
+            settings.Controls.Add(SettingsRow(new[] { "输出帧率", "时长(秒)", "PNG 取帧" }, new Control[] { fps, seconds, frame }), 0, 5);
+            scroll.Controls.Add(settings);
+            panel.Controls.Add(scroll, 0, 1);
+
+            panel.Controls.Add(CreateLabel("MP4 仅导出画面。", 8.5F, FontStyle.Regular, TextMuted), 0, 2);
             ConfigureOutputButton(exportVideo);
             ConfigureOutputButton(exportImage);
-            panel.Controls.Add(exportVideo, 0, 10);
-            panel.Controls.Add(exportImage, 0, 11);
+            panel.Controls.Add(exportVideo, 0, 3);
+            panel.Controls.Add(exportImage, 0, 4);
             return panel;
         }
 
@@ -257,6 +256,7 @@ namespace WallpaperStudio
                 row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / controls.Length));
                 row.Controls.Add(CreateLabel(labels[i], 8.5F, FontStyle.Regular, TextMuted), i, 0);
                 controls[i].AccessibleName = labels[i];
+                controls[i].Margin = new Padding(0, 0, i == controls.Length - 1 ? 0 : 5, 0);
                 row.Controls.Add(controls[i], i, 1);
             }
             return row;

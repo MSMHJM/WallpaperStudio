@@ -48,11 +48,11 @@ namespace WallpaperStudio
 
         public StudioForm()
         {
-            Text = "壁纸工坊 2.0";
+            Text = "壁纸工坊 2.1";
             Name = "WallpaperStudio";
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(1260, 742);
-            MinimumSize = new Size(1024, 645);
+            MinimumSize = new Size(748, 520);
             BackColor = Background;
             ForeColor = TextMain;
             Font = new Font("Microsoft YaHei UI", 9F);
@@ -370,7 +370,10 @@ namespace WallpaperStudio
 
         private static TableLayoutPanel Grid(int columns, int rows, Padding padding)
         {
-            return new TableLayoutPanel { ColumnCount = columns, RowCount = rows, Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = padding };
+            var grid = new TableLayoutPanel { ColumnCount = columns, RowCount = rows, Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = padding };
+            // A single implicit AutoSize column can keep the previous preferred width when a pane shrinks.
+            if (columns == 1) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            return grid;
         }
 
         private static FlowLayoutPanel Row(bool wrap)

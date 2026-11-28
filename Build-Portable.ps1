@@ -5,7 +5,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $dist = Join-Path $root 'dist'
-$releaseName = 'WallpaperStudio-2.0'
+$releaseName = 'WallpaperStudio-2.1'
 $stage = Join-Path $dist $releaseName
 $archivePath = Join-Path $dist "$releaseName-win-x64.zip"
 $encoderFiles = @('ffmpeg.exe', 'LICENSE', 'README.txt')

@@ -24,16 +24,18 @@ namespace WallpaperStudio
 
         private Control BuildResolutionRow()
         {
-            var row = Grid(3, 1, Padding.Empty);
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 80));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
+            var row = Grid(2, 2, Padding.Empty);
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 66));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            row.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+            row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             row.Controls.Add(CreateLabel("等比缩放", 9, FontStyle.Regular, TextMuted), 0, 0);
             ConfigureDropDown(scaleChoice, "100% · 原始", "75%", "50%", "25%", "手动宽高");
+            scaleChoice.Margin = Padding.Empty;
             FormatLabel(baseSizeLabel, 8.5F, FontStyle.Regular, TextMuted);
-            baseSizeLabel.Margin = new Padding(6, 0, 0, 0);
             row.Controls.Add(scaleChoice, 1, 0);
-            row.Controls.Add(baseSizeLabel, 2, 0);
+            row.Controls.Add(baseSizeLabel, 0, 1);
+            row.SetColumnSpan(baseSizeLabel, 2);
             scaleChoice.SelectedIndexChanged += (s, e) => ApplyScale();
             width.ValueChanged += (s, e) => MarkManualSize();
             height.ValueChanged += (s, e) => MarkManualSize();
@@ -42,10 +44,21 @@ namespace WallpaperStudio
 
         private Control BuildPointerRow()
         {
-            var row = Row(false);
-            row.Controls.Add(renderPreview);
-            row.Controls.Add(clearPoint);
-            row.Controls.Add(settingsButton);
+            var row = Grid(3, 1, Padding.Empty);
+            row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var actions = new[] { renderPreview, clearPoint, settingsButton };
+            for (int i = 0; i < actions.Length; i++)
+            {
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / actions.Length));
+                var button = actions[i];
+                button.AutoSize = false;
+                button.AutoEllipsis = true;
+                button.MinimumSize = Size.Empty;
+                button.Dock = DockStyle.Fill;
+                button.Padding = Padding.Empty;
+                button.Margin = new Padding(0, 2, i == actions.Length - 1 ? 0 : 4, 3);
+                row.Controls.Add(button, i, 0);
+            }
             return row;
         }
 
