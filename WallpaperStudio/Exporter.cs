@@ -42,8 +42,6 @@ internal static class Exporter
 
 	private static readonly Regex FpsSummary = new Regex("[0-9]+ frames in, ([0-9]+) frames out; [0-9]+ frames dropped, ([0-9]+) frames duplicated", RegexOptions.CultureInvariant);
 
-	private static readonly Regex NativePropertiesFormat = new Regex("\\A\\{\\s*(?:\"[A-Za-z0-9_]{1,64}\"\\s*:\\s*(?:true|false|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?))(?:\\s*,\\s*\"[A-Za-z0-9_]{1,64}\"\\s*:\\s*(?:true|false|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?))*\\s*\\}\\z", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100.0));
-
 	public static bool EngineRunning(string engine)
 	{
 		if (string.IsNullOrEmpty(engine))
@@ -456,11 +454,7 @@ internal static class Exporter
 		{
 			return;
 		}
-		if (json.Length > 8192 || !NativePropertiesFormat.IsMatch(json))
-		{
-			throw new ArgumentException("小红车壁纸属性必须由有效的属性名和数值或开关组成。", "json");
-		}
-		string arguments = "-control applyProperties -properties RAW~(" + json + ")~END -location " + Quote(windowTitle);
+		string arguments = "-control applyProperties -properties RAW~(" + NativePropertyCommand.Encode(json) + ")~END -location " + Quote(windowTitle);
 		using (Process.Start(new ProcessStartInfo(engine, arguments)
 		{
 			UseShellExecute = false,

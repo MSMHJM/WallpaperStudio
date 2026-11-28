@@ -1,8 +1,8 @@
-﻿# WallpaperStudio 1.1 source snapshot
+﻿# WallpaperStudio 1.2 source snapshot
 
 This snapshot targets 64-bit Windows and .NET Framework 4.8. The C# files were reconstructed from the released `WallpaperStudioPortable.exe` using ILSpyCmd 9.1.0.7988. Decompilation recovers the program structure and behavior. Original comments, local names, and source file boundaries can differ, and the rebuilt assembly has a different SHA-256. The SDK project and portable-build script are reconstruction files.
 
-- Original executable SHA-256 is `14B20F7FCDCFB5F295FC1AB1F0956960E4C95FB02AF22C76AD10CBB5B18F055F`.
+- Original executable SHA-256 is `2A14625D03AC4767FB5F6C6795CE78920E13502A4F0D34005F8C24AE7BDE7AD3`.
 - The application manifest was extracted from the executable. `app.config`, `renderer/`, and `README-release.md` preserve the original release bytes.
 - `renderer/LICENSE-WPE2M` and `licenses/` contain the shipped third-party notices. The runtime uses Python 3.12.10 (x64), Pillow 12.3.0, NumPy 2.5.1, LZ4 4.4.5, and the bundled Gyan FFmpeg build. When staging the portable app, the original runtime directory supplies these dependencies with their licenses.
 
@@ -19,7 +19,7 @@ dotnet build .\WallpaperStudioPortable.csproj -c Release
 Run the build script from this snapshot directory with the matching release's `runtime` folder. Replace the example absolute path with the location of your extracted portable release. The script stages the rebuilt executable, release config, renderer, documentation, and runtime. It expects a new output directory.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Build-Portable.ps1 -RuntimeDirectory 'C:\path\WallpaperStudio-1.1\runtime' -OutputDirectory '.\artifacts\portable'
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Build-Portable.ps1 -RuntimeDirectory 'C:\path\WallpaperStudio-1.2\runtime' -OutputDirectory '.\artifacts\portable'
 ```
 
 Run `WallpaperStudioPortable.exe` in the new folder. Wallpaper Engine is required for native window capture. For the original release's usage instructions, see [README-release.md](README-release.md).

@@ -5,7 +5,6 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -15,108 +14,6 @@ namespace WallpaperStudio;
 
 internal sealed class StudioForm : Form
 {
-	private sealed class InteractionProperty
-	{
-		public string Id;
-
-		public string Label;
-
-		public object Initial;
-
-		public decimal Minimum;
-
-		public decimal Maximum;
-
-		public decimal Step;
-
-		public int Precision;
-
-		public static List<InteractionProperty> Read(WallpaperItem item)
-		{
-			List<InteractionProperty> list = new List<InteractionProperty>();
-			if (item == null || (item.Kind != "Scene" && item.Kind != "Web"))
-			{
-				return list;
-			}
-			try
-			{
-				FileInfo fileInfo = new FileInfo(Path.Combine(item.DirectoryPath, "project.json"));
-				if (!fileInfo.Exists || fileInfo.Length > 1048576)
-				{
-					return list;
-				}
-				if (!(Value(Value(new JavaScriptSerializer
-				{
-					MaxJsonLength = 1048576,
-					RecursionLimit = 40
-				}.DeserializeObject(File.ReadAllText(fileInfo.FullName)) as Dictionary<string, object>, "general") as Dictionary<string, object>, "properties") is Dictionary<string, object> dictionary))
-				{
-					return list;
-				}
-				foreach (KeyValuePair<string, object> item2 in dictionary)
-				{
-					if (list.Count == 24)
-					{
-						break;
-					}
-					if (!Regex.IsMatch(item2.Key, "\\A[A-Za-z0-9_]{1,64}\\z"))
-					{
-						continue;
-					}
-					Dictionary<string, object> dictionary2 = item2.Value as Dictionary<string, object>;
-					string text = (Value(dictionary2, "text") as string) ?? item2.Key;
-					if (Regex.IsMatch((item2.Key + " " + text).Replace("-", "").Replace("_", "").Replace(" ", ""), "xray|透视|透視|透明度", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-					{
-						InteractionProperty interactionProperty = new InteractionProperty
-						{
-							Id = item2.Key,
-							Label = ((text.Length <= 90) ? text : text.Substring(0, 90))
-						};
-						object obj = Value(dictionary2, "value");
-						string text2 = Value(dictionary2, "type") as string;
-						decimal result;
-						if (text2 == "bool" && obj is bool)
-						{
-							interactionProperty.Initial = obj;
-						}
-						else if (text2 == "slider" && DecimalValue(obj, out result) && DecimalValue(Value(dictionary2, "min"), out interactionProperty.Minimum) && DecimalValue(Value(dictionary2, "max"), out interactionProperty.Maximum) && interactionProperty.Maximum > interactionProperty.Minimum)
-						{
-							interactionProperty.Initial = result;
-							interactionProperty.Step = ((DecimalValue(Value(dictionary2, "step"), out var result2) && result2 > 0m) ? result2 : 1m);
-							interactionProperty.Precision = (DecimalValue(Value(dictionary2, "precision"), out var result3) ? ((int)Math.Max(0m, Math.Min(6m, result3))) : 2);
-						}
-						if (interactionProperty.Initial != null)
-						{
-							list.Add(interactionProperty);
-						}
-					}
-				}
-			}
-			catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException || ex is IOException || ex is UnauthorizedAccessException)
-			{
-			}
-			return list;
-		}
-
-		private static object Value(Dictionary<string, object> dictionary, string name)
-		{
-			if (dictionary == null || !dictionary.TryGetValue(name, out var value))
-			{
-				return null;
-			}
-			return value;
-		}
-
-		private static bool DecimalValue(object value, out decimal result)
-		{
-			if (decimal.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out result))
-			{
-				return Math.Abs(result) <= 100000m;
-			}
-			return false;
-		}
-	}
-
 	private static readonly Color Background = Color.FromArgb(22, 27, 37);
 
 	private static readonly Color Surface = Color.FromArgb(32, 39, 52);
@@ -195,9 +92,11 @@ internal sealed class StudioForm : Form
 
 	private bool rendering;
 
-	private readonly Button xPropertiesButton = CreateButton("X 属性…", primary: false);
+	private readonly Button settingsButton = CreateButton("壁纸设置…", primary: false);
 
-	private List<InteractionProperty> xProperties = new List<InteractionProperty>();
+	private List<WallpaperProperty> wallpaperProperties = new List<WallpaperProperty>();
+
+	private readonly Dictionary<string, Dictionary<string, object>> settingsByWallpaper = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
 
 	private Dictionary<string, object> propertyOverrides = new Dictionary<string, object>();
 
@@ -247,7 +146,7 @@ internal sealed class StudioForm : Form
 
 	public StudioForm()
 	{
-		Text = "壁纸工坊 1.1";
+		Text = "壁纸工坊 1.2";
 		base.Name = "WallpaperStudio";
 		base.StartPosition = FormStartPosition.CenterScreen;
 		base.ClientSize = new Size(1120, 720);
@@ -287,9 +186,9 @@ internal sealed class StudioForm : Form
 		{
 			ClearInteractionRegion();
 		};
-		xPropertiesButton.Click += delegate
+		settingsButton.Click += delegate
 		{
-			EditInteractionProperties();
+			EditWallpaperSettings();
 		};
 		preview.MouseDown += StartRegion;
 		preview.MouseMove += MoveRegion;
@@ -682,8 +581,11 @@ internal sealed class StudioForm : Form
 			{
 				pointerMode.SelectedIndex = 0;
 			}
-			xProperties = InteractionProperty.Read(selected);
-			propertyOverrides.Clear();
+			LoadWallpaperSettings(selected);
+			if (HasNativeInteraction && mode.Items.Count > 1)
+			{
+				mode.SelectedIndex = 1;
+			}
 			nativePreview = false;
 			SetPreview(LoadCover(selected));
 			ProbeResolution(selected);
@@ -869,7 +771,7 @@ internal sealed class StudioForm : Form
 		scaleChoice.Enabled = flag4 && !baseSize.IsEmpty;
 		pointerMode.Enabled = flag && flag3 && mode.Items.Count > 1;
 		clearPoint.Enabled = flag && (pointer.HasValue || LiveInteraction);
-		xPropertiesButton.Enabled = flag && flag3 && xProperties.Count > 0 && mode.Items.Count > 1;
+		settingsButton.Enabled = flag && flag3 && wallpaperProperties.Exists((WallpaperProperty property) => property.Kind != "group") && mode.Items.Count > 1;
 		library.Enabled = !rendering;
 		search.Enabled = !rendering;
 	}
@@ -993,26 +895,38 @@ internal sealed class StudioForm : Form
 	{
 		if (propertyOverrides.Count != 0)
 		{
-			return new JavaScriptSerializer().Serialize(propertyOverrides);
+			return new JavaScriptSerializer
+			{
+				MaxJsonLength = 24000
+			}.Serialize(propertyOverrides);
 		}
 		return null;
 	}
 
-	private void EditInteractionProperties()
+	private void LoadWallpaperSettings(WallpaperItem item)
 	{
-		if (xProperties.Count == 0 || operation != null)
+		wallpaperProperties = WallpaperProperty.Read(item);
+		propertyOverrides = ((item != null && settingsByWallpaper.TryGetValue(item.DirectoryPath, out var value)) ? value : new Dictionary<string, object>());
+	}
+
+	private async void EditWallpaperSettings()
+	{
+		WallpaperItem selected = Selected;
+		if (selected == null || wallpaperProperties.Count == 0 || operation != null)
 		{
 			return;
 		}
-		using Form form = new Form();
-		form.Text = "X 交互属性";
-		form.StartPosition = FormStartPosition.CenterParent;
-		form.FormBorderStyle = FormBorderStyle.FixedDialog;
-		bool flag = (form.ShowInTaskbar = false);
-		bool maximizeBox = (form.MinimizeBox = flag);
-		form.MaximizeBox = maximizeBox;
-		form.Font = Font;
-		form.ClientSize = new Size(420, Math.Min(460, 85 + xProperties.Count * 35));
+		using Form dialog = new Form();
+		using ToolTip hints = new ToolTip();
+		dialog.Text = "壁纸设置 · " + selected.Title;
+		dialog.StartPosition = FormStartPosition.CenterParent;
+		dialog.FormBorderStyle = FormBorderStyle.Sizable;
+		bool flag = (dialog.ShowInTaskbar = false);
+		bool maximizeBox = (dialog.MinimizeBox = flag);
+		dialog.MaximizeBox = maximizeBox;
+		dialog.Font = Font;
+		dialog.MinimumSize = new Size(400, 260);
+		dialog.ClientSize = new Size(560, Math.Max(200, Math.Min(490, 92 + wallpaperProperties.Count * 35)));
 		TableLayoutPanel tableLayoutPanel = new TableLayoutPanel
 		{
 			Dock = DockStyle.Fill,
@@ -1020,55 +934,58 @@ internal sealed class StudioForm : Form
 			Padding = new Padding(12),
 			ColumnCount = 2
 		};
-		tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64f));
-		tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36f));
-		Dictionary<string, Func<object>> dictionary = new Dictionary<string, Func<object>>();
-		foreach (InteractionProperty xProperty in xProperties)
+		tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+		tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+		List<Tuple<WallpaperProperty, Func<object>>> list = new List<Tuple<WallpaperProperty, Func<object>>>();
+		foreach (WallpaperProperty wallpaperProperty in wallpaperProperties)
 		{
-			if (!propertyOverrides.TryGetValue(xProperty.Id, out var value))
+			Label label = new Label
 			{
-				value = xProperty.Initial;
-			}
-			Label control = new Label
-			{
-				Text = xProperty.Label,
+				Text = wallpaperProperty.Label,
 				Dock = DockStyle.Fill,
-				TextAlign = ContentAlignment.MiddleLeft
+				TextAlign = ContentAlignment.MiddleLeft,
+				AutoEllipsis = true
 			};
 			int row = tableLayoutPanel.RowCount++;
-			tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 35f));
-			tableLayoutPanel.Controls.Add(control, 0, row);
-			if (value is bool)
+			tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
+			tableLayoutPanel.Controls.Add(label, 0, row);
+			if (wallpaperProperty.Kind == "group")
 			{
-				CheckBox check = new CheckBox
-				{
-					Checked = (bool)value,
-					AccessibleName = xProperty.Label,
-					Dock = DockStyle.Fill
-				};
-				tableLayoutPanel.Controls.Add(check, 1, row);
-				dictionary.Add(xProperty.Id, () => check.Checked);
+				label.ForeColor = SystemColors.HotTrack;
+				tableLayoutPanel.SetColumnSpan(label, 2);
 				continue;
 			}
-			NumericUpDown slider = new NumericUpDown
+			if (!propertyOverrides.TryGetValue(wallpaperProperty.Id, out var value))
 			{
-				Minimum = xProperty.Minimum,
-				Maximum = xProperty.Maximum,
-				Increment = xProperty.Step,
-				DecimalPlaces = xProperty.Precision,
-				AccessibleName = xProperty.Label,
-				Dock = DockStyle.Fill
-			};
-			slider.Value = Math.Max(slider.Minimum, Math.Min(slider.Maximum, (decimal)value));
-			tableLayoutPanel.Controls.Add(slider, 1, row);
-			dictionary.Add(xProperty.Id, () => slider.Value);
+				value = wallpaperProperty.Initial;
+			}
+			Func<object> read;
+			Control control = CreatePropertyEditor(wallpaperProperty, value, out read);
+			control.AccessibleName = wallpaperProperty.Label;
+			tableLayoutPanel.Controls.Add(control, 1, row);
+			list.Add(Tuple.Create(wallpaperProperty, read));
+			string text = wallpaperProperty.Label + " · " + wallpaperProperty.Id;
+			if (!string.IsNullOrEmpty(wallpaperProperty.Condition))
+			{
+				text = text + "\n壁纸显示条件 " + wallpaperProperty.Condition;
+			}
+			hints.SetToolTip(label, text);
+			hints.SetToolTip(control, text);
 		}
+		Label value2 = new Label
+		{
+			Dock = DockStyle.Top,
+			Height = 36,
+			Padding = new Padding(12, 0, 12, 0),
+			TextAlign = ContentAlignment.MiddleLeft,
+			Text = "设置用于本工具的预览和导出。采集时请保持小红车运行。"
+		};
 		FlowLayoutPanel flowLayoutPanel = new FlowLayoutPanel
 		{
 			Dock = DockStyle.Bottom,
-			Height = 42,
+			Height = 43,
 			FlowDirection = FlowDirection.RightToLeft,
-			Padding = new Padding(8, 0, 8, 0)
+			Padding = new Padding(8, 4, 8, 0)
 		};
 		Button button = new Button
 		{
@@ -1076,34 +993,191 @@ internal sealed class StudioForm : Form
 			DialogResult = DialogResult.OK,
 			AutoSize = true
 		};
-		Button value2 = new Button
+		flowLayoutPanel.Controls.Add(button);
+		flowLayoutPanel.Controls.Add(new Button
 		{
-			Text = "恢复壁纸默认值",
+			Text = "应用并预览",
+			DialogResult = DialogResult.Yes,
+			AutoSize = true
+		});
+		flowLayoutPanel.Controls.Add(new Button
+		{
+			Text = "恢复作者默认值",
 			DialogResult = DialogResult.Retry,
 			AutoSize = true
-		};
-		flowLayoutPanel.Controls.Add(button);
-		flowLayoutPanel.Controls.Add(value2);
-		flowLayoutPanel.Controls.Add(new Button
+		});
+		Button button2 = new Button
 		{
 			Text = "取消",
 			DialogResult = DialogResult.Cancel,
 			AutoSize = true
-		});
-		form.Controls.Add(tableLayoutPanel);
-		form.Controls.Add(flowLayoutPanel);
-		form.AcceptButton = button;
-		switch (form.ShowDialog(this))
+		};
+		flowLayoutPanel.Controls.Add(button2);
+		dialog.Controls.Add(tableLayoutPanel);
+		dialog.Controls.Add(value2);
+		dialog.Controls.Add(flowLayoutPanel);
+		dialog.AcceptButton = button;
+		dialog.CancelButton = button2;
+		DialogResult dialogResult = dialog.ShowDialog(this);
+		switch (dialogResult)
 		{
 		case DialogResult.OK:
-			propertyOverrides = dictionary.ToDictionary((KeyValuePair<string, Func<object>> kv) => kv.Key, (KeyValuePair<string, Func<object>> kv) => kv.Value());
-			mode.SelectedIndex = 1;
-			break;
-		case DialogResult.Retry:
-			propertyOverrides.Clear();
+		case DialogResult.Yes:
+		{
+			Dictionary<string, object> obj = (from entry in list
+				select new
+				{
+					Property = entry.Item1,
+					Value = entry.Item2()
+				} into entry
+				where !SameValue(entry.Value, entry.Property.Initial)
+				select entry).ToDictionary(entry => entry.Property.Id, entry => entry.Value);
+			try
+			{
+				NativePropertyCommand.Encode(new JavaScriptSerializer().Serialize(obj));
+			}
+			catch (ArgumentException ex)
+			{
+				ShowError("无法应用壁纸设置", ex);
+				return;
+			}
+			propertyOverrides = obj;
+			settingsByWallpaper[selected.DirectoryPath] = propertyOverrides;
 			break;
 		}
-		RefreshActions();
+		case DialogResult.Retry:
+			settingsByWallpaper.Remove(selected.DirectoryPath);
+			propertyOverrides = new Dictionary<string, object>();
+			break;
+		default:
+			return;
+		}
+		if (mode.Items.Count > 1)
+		{
+			mode.SelectedIndex = 1;
+		}
+		nativePreview = false;
+		SetPreview(LoadCover(selected));
+		UpdatePointer();
+		status.Text = ((propertyOverrides.Count > 0) ? ("已应用 " + propertyOverrides.Count + " 项设置 · 可渲染预览或直接导出") : "已恢复壁纸作者的默认设置");
+		if (dialogResult == DialogResult.Yes)
+		{
+			await PreviewAsync();
+		}
+	}
+
+	private static bool SameValue(object left, object right)
+	{
+		if (!object.Equals(left, right))
+		{
+			if (!(left is string) && !(right is string) && !(left is bool) && !(right is bool) && WallpaperProperty.TryNumber(left, out var num) && WallpaperProperty.TryNumber(right, out var num2))
+			{
+				return num == num2;
+			}
+			return false;
+		}
+		return true;
+	}
+
+	private static Control CreatePropertyEditor(WallpaperProperty property, object previous, out Func<object> read)
+	{
+		switch (property.Kind)
+		{
+		case "bool":
+		{
+			CheckBox check = new CheckBox
+			{
+				Checked = object.Equals(previous, true),
+				Dock = DockStyle.Fill
+			};
+			read = () => check.Checked;
+			return check;
+		}
+		case "slider":
+		{
+			NumericUpDown number = new NumericUpDown
+			{
+				Minimum = property.Minimum,
+				Maximum = property.Maximum,
+				Increment = property.Step,
+				DecimalPlaces = property.Precision,
+				Dock = DockStyle.Fill,
+				Value = Math.Max(property.Minimum, Math.Min(property.Maximum, (decimal)previous))
+			};
+			read = () => number.Value;
+			return number;
+		}
+		case "combo":
+		{
+			ComboBox choices = new ComboBox
+			{
+				DropDownStyle = ComboBoxStyle.DropDownList,
+				Dock = DockStyle.Fill
+			};
+			choices.Items.AddRange(property.Options.Cast<object>().ToArray());
+			int val = property.Options.FindIndex((WallpaperProperty.Option option) => SameValue(option.Value, previous));
+			choices.SelectedIndex = Math.Max(val, 0);
+			read = () => ((WallpaperProperty.Option)choices.SelectedItem).Value;
+			return choices;
+		}
+		case "color":
+		{
+			string text2 = (string)previous;
+			Color color = ParseColor(text2);
+			Button pick = new Button
+			{
+				Text = "选择颜色…",
+				UseVisualStyleBackColor = false,
+				BackColor = color,
+				ForeColor = (((double)color.GetBrightness() < 0.48) ? Color.White : Color.Black),
+				Dock = DockStyle.Fill
+			};
+			string serialized = text2;
+			pick.Click += delegate
+			{
+				using ColorDialog colorDialog = new ColorDialog
+				{
+					Color = color,
+					FullOpen = true
+				};
+				if (colorDialog.ShowDialog(pick.FindForm()) == DialogResult.OK)
+				{
+					color = colorDialog.Color;
+					serialized = string.Join(" ", new byte[3] { color.R, color.G, color.B }.Select((byte component) => ((double)(int)component / 255.0).ToString("0.######", CultureInfo.InvariantCulture)));
+					pick.BackColor = color;
+					pick.ForeColor = (((double)color.GetBrightness() < 0.48) ? Color.White : Color.Black);
+				}
+			};
+			read = () => serialized;
+			return pick;
+		}
+		default:
+		{
+			TextBox text = new TextBox
+			{
+				Text = (string)previous,
+				MaxLength = 1024,
+				Dock = DockStyle.Fill
+			};
+			read = () => text.Text;
+			return text;
+		}
+		}
+	}
+
+	private static Color ParseColor(string text)
+	{
+		string[] array = text.Split(new char[1] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+		if (array.Length >= 3 && array.Take(3).All((string component) => WallpaperProperty.TryNumber(component, out var _)))
+		{
+			int[] array2 = array.Take(3).Select(delegate(string component)
+			{
+				WallpaperProperty.TryNumber(component, out var val);
+				return (int)Math.Round(255m * Math.Max(0m, Math.Min(1m, val)));
+			}).ToArray();
+			return Color.FromArgb(array2[0], array2[1], array2[2]);
+		}
+		return Color.White;
 	}
 
 	private void WaitForLiveCapture(IntPtr wallpaper, CancellationToken token)
@@ -1183,7 +1257,7 @@ internal sealed class StudioForm : Form
 		FlowLayoutPanel flowLayoutPanel = Row(wrap: false);
 		flowLayoutPanel.Controls.Add(renderPreview);
 		flowLayoutPanel.Controls.Add(clearPoint);
-		flowLayoutPanel.Controls.Add(xPropertiesButton);
+		flowLayoutPanel.Controls.Add(settingsButton);
 		return flowLayoutPanel;
 	}
 

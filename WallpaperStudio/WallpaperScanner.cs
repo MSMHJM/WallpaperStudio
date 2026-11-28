@@ -64,7 +64,7 @@ internal static class WallpaperScanner
 						continue;
 					}
 					string text2 = (File.Exists(text) ? Path.GetDirectoryName(text) : text);
-					if (!Directory.Exists(text2))
+					if (!Directory.Exists(text2) || IsEngineDefaultDirectory(text2))
 					{
 						continue;
 					}
@@ -360,23 +360,20 @@ internal static class WallpaperScanner
 			}
 			string path = Path.Combine(directory, "projects");
 			AddContentRoot(Path.Combine(path, "myprojects"));
-			AddContentRoot(Path.Combine(path, "defaultprojects"));
 			AddContentRoot(Path.Combine(directory, "myprojects"));
-			AddContentRoot(Path.Combine(directory, "defaultprojects"));
 			return true;
 		}
 
 		private void DiscoverManualContainers(string directory)
 		{
 			string fileName = Path.GetFileName(directory);
-			if (Paths.Equals(fileName, "myprojects") || Paths.Equals(fileName, "defaultprojects"))
+			if (Paths.Equals(fileName, "myprojects"))
 			{
 				AddContentRoot(directory);
 			}
-			if (Paths.Equals(fileName, "projects"))
+			else if (Paths.Equals(fileName, "projects"))
 			{
 				AddContentRoot(Path.Combine(directory, "myprojects"));
-				AddContentRoot(Path.Combine(directory, "defaultprojects"));
 			}
 		}
 
@@ -411,7 +408,7 @@ internal static class WallpaperScanner
 			{
 				token.ThrowIfCancellationRequested();
 				string text = stack.Pop();
-				if (!visitedManualDirectories.Add(text) || seenContentRoots.Contains(text) || Paths.Equals(Path.GetFileName(text), "steamapps") || InspectProject(text, workshop: false, allowPreviewOnly: false))
+				if (!visitedManualDirectories.Add(text) || seenContentRoots.Contains(text) || Paths.Equals(Path.GetFileName(text), "steamapps") || IsEngineDefaultDirectory(text) || (!HasEngineExecutable(text) && InspectProject(text, workshop: false, allowPreviewOnly: false)))
 				{
 					continue;
 				}
@@ -942,6 +939,39 @@ internal static class WallpaperScanner
 			}
 		}
 		return true;
+	}
+
+	private static bool IsEngineDefaultDirectory(string directory)
+	{
+		for (string text = directory; text != null; text = Path.GetDirectoryName(text))
+		{
+			if (Paths.Equals(Path.GetFileName(text), "defaultprojects"))
+			{
+				string directoryName = Path.GetDirectoryName(text);
+				if (HasEngineExecutable(directoryName))
+				{
+					return true;
+				}
+				if (Paths.Equals(Path.GetFileName(directoryName), "projects") && HasEngineExecutable(Path.GetDirectoryName(directoryName)))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static bool HasEngineExecutable(string directory)
+	{
+		if (!string.IsNullOrEmpty(directory))
+		{
+			if (!File.Exists(Path.Combine(directory, "wallpaper64.exe")))
+			{
+				return File.Exists(Path.Combine(directory, "wallpaper32.exe"));
+			}
+			return true;
+		}
+		return false;
 	}
 
 	private static string SteamAppsAncestor(string directory)
