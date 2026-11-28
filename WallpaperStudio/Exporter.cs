@@ -1,0 +1,531 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace WallpaperStudio;
+
+internal static class Exporter
+{
+	private struct Rect
+	{
+		public int Left;
+
+		public int Top;
+
+		public int Right;
+
+		public int Bottom;
+	}
+
+	private struct Point
+	{
+		public int X;
+
+		public int Y;
+	}
+
+	private static readonly string AppRoot = AppDomain.CurrentDomain.BaseDirectory;
+
+	private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+
+	public static bool EngineRunning(string engine)
+	{
+		if (string.IsNullOrEmpty(engine))
+		{
+			return false;
+		}
+		string directoryName = Path.GetDirectoryName(engine);
+		string[] array = new string[2] { "wallpaper64", "wallpaper32" };
+		foreach (string processName in array)
+		{
+			bool flag = false;
+			Process[] processesByName = Process.GetProcessesByName(processName);
+			foreach (Process process in processesByName)
+			{
+				using (process)
+				{
+					try
+					{
+						flag |= StringComparer.OrdinalIgnoreCase.Equals(directoryName, Path.GetDirectoryName(process.MainModule.FileName));
+					}
+					catch (Exception ex) when (ex is InvalidOperationException || ex is Win32Exception)
+					{
+					}
+				}
+			}
+			if (flag)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static Size? ProbeSize(string folder)
+	{
+		string text = Path.Combine(AppRoot, "runtime", "python", "python.exe");
+		string text2 = Path.Combine(AppRoot, "renderer", "render.py");
+		if (!File.Exists(text) || !File.Exists(text2))
+		{
+			return null;
+		}
+		try
+		{
+			using Process process = Process.Start(new ProcessStartInfo(text, Args(new string[6] { "-I", "-X", "utf8", text2, "--probe", folder }))
+			{
+				UseShellExecute = false,
+				CreateNoWindow = true,
+				WorkingDirectory = AppRoot,
+				RedirectStandardOutput = true,
+				RedirectStandardError = true
+			});
+			Task<string> task = process.StandardOutput.ReadToEndAsync();
+			process.BeginErrorReadLine();
+			if (!process.WaitForExit(7000))
+			{
+				process.Kill();
+				return null;
+			}
+			string[] array = task.GetAwaiter().GetResult().Trim()
+				.Split(' ');
+			if (array.Length == 3 && array[0] == "SIZE" && int.TryParse(array[1], out var result) && int.TryParse(array[2], out var result2) && result > 0 && result2 > 0)
+			{
+				return new Size(result, result2);
+			}
+		}
+		catch (Exception ex) when (ex is IOException || ex is InvalidOperationException || ex is Win32Exception)
+		{
+		}
+		return null;
+	}
+
+	public static void Export(WallpaperItem item, ExportOptions options, string engine, Action<int, string> progress, CancellationToken token)
+	{
+		string text = FindFfmpeg();
+		if (text == null)
+		{
+			throw new InvalidOperationException("找不到 FFmpeg。请完整解压便携包后重试。");
+		}
+		string fullPath = Path.GetFullPath(options.OutputPath);
+		string text2 = Path.Combine(Path.GetDirectoryName(fullPath), ".wallpaper-" + Guid.NewGuid().ToString("N"));
+		string text3 = text2 + ".mp4";
+		string text4 = text2 + ".png";
+		try
+		{
+			token.ThrowIfCancellationRequested();
+			if (options.Capture)
+			{
+				Capture(item, options, engine, text, text3, text4, progress, token);
+			}
+			else
+			{
+				Render(item, options, engine, text, options.Image ? text4 : text3, progress, token);
+			}
+			token.ThrowIfCancellationRequested();
+			string text5 = (options.Image ? text4 : text3);
+			DemandOutput(text5);
+			if (File.Exists(fullPath))
+			{
+				File.Replace(text5, fullPath, null);
+			}
+			else
+			{
+				File.Move(text5, fullPath);
+			}
+			progress(100, "导出完成");
+		}
+		finally
+		{
+			TryDelete(text3);
+			TryDelete(text4);
+		}
+	}
+
+	private static void Render(WallpaperItem item, ExportOptions options, string engine, string ffmpeg, string output, Action<int, string> progress, CancellationToken token)
+	{
+		string text = Path.Combine(AppRoot, "runtime", "python", "python.exe");
+		string text2 = Path.Combine(AppRoot, "renderer", "render.py");
+		if (!File.Exists(text) || !File.Exists(text2))
+		{
+			throw new InvalidOperationException("找不到便携渲染组件。请完整解压便携包后重试。");
+		}
+		progress(2, "正在初始化渲染器…");
+		List<string> list = new List<string>
+		{
+			"-I",
+			"-X",
+			"utf8",
+			"-u",
+			text2,
+			"--kind",
+			item.Kind,
+			"--input",
+			item.DirectoryPath,
+			"--output",
+			output,
+			"--width",
+			Number(options.Width),
+			"--height",
+			Number(options.Height),
+			"--fps",
+			Number(options.Fps),
+			"--seconds",
+			Number(options.Seconds),
+			"--ffmpeg",
+			ffmpeg
+		};
+		if (!string.IsNullOrEmpty(engine))
+		{
+			list.AddRange(new string[2]
+			{
+				"--engine",
+				Path.GetDirectoryName(engine)
+			});
+		}
+		if (options.Image)
+		{
+			list.AddRange(new string[2]
+			{
+				"--image-at",
+				Number(options.FrameTime)
+			});
+		}
+		Run(text, list, progress, token);
+	}
+
+	private static void Capture(WallpaperItem item, ExportOptions options, string engine, string ffmpeg, string video, string image, Action<int, string> progress, CancellationToken token)
+	{
+		if (!EngineRunning(engine))
+		{
+			throw new InvalidOperationException("请先启动 Wallpaper Engine，再使用窗口采集。场景壁纸也可使用便携渲染。");
+		}
+		string text = Path.Combine(item.DirectoryPath, "project.json");
+		string text2 = ((item.Kind == "Scene" && File.Exists(text)) ? text : item.EntryPath);
+		if (string.IsNullOrEmpty(text2) || !File.Exists(text2))
+		{
+			throw new InvalidOperationException("该壁纸没有可打开的项目入口。");
+		}
+		string text3 = "Wallpaper Studio " + Guid.NewGuid().ToString("N");
+		Rectangle bounds = Screen.PrimaryScreen.Bounds;
+		double num = (options.PointerX.HasValue ? Math.Min(1.0, Math.Min((double)bounds.Width / (double)options.Width, (double)bounds.Height / (double)options.Height)) : 1.0);
+		int num2 = Math.Max(2, (int)((double)options.Width * num));
+		int num3 = Math.Max(2, (int)((double)options.Height * num));
+		IntPtr intPtr = IntPtr.Zero;
+		Point point = default(Point);
+		Point point2 = default(Point);
+		bool flag = false;
+		bool flag2 = false;
+		try
+		{
+			progress(4, "正在打开小红车壁纸窗口…");
+			LaunchEngine(engine, "-control", "openWallpaper", "-file", text2, "-playInWindow", text3, "-borderless", "true", "-activate", "true", "-x", Number(bounds.X), "-y", Number(bounds.Y), "-width", Number(num2), "-height", Number(num3));
+			Stopwatch stopwatch = Stopwatch.StartNew();
+			while (intPtr == IntPtr.Zero && stopwatch.Elapsed < TimeSpan.FromSeconds(15.0))
+			{
+				Pause(150, token);
+				intPtr = FindWindow(null, text3);
+			}
+			if (intPtr == IntPtr.Zero)
+			{
+				throw new InvalidOperationException("找不到小红车壁纸窗口。请先启动 Wallpaper Engine，再重试。");
+			}
+			SetForegroundWindow(intPtr);
+			Pause(800, token);
+			if (options.PointerX.HasValue && options.PointerY.HasValue)
+			{
+				point2 = WindowPoint(intPtr, options.PointerX.Value, options.PointerY.Value);
+				IntPtr intPtr2 = WindowFromPoint(point2);
+				if (intPtr2 != intPtr && !IsChild(intPtr, intPtr2))
+				{
+					throw new InvalidOperationException("选点被其他窗口挡住了。请让壁纸窗口保持在前面再试。");
+				}
+				flag = GetCursorPos(out point);
+				if (!SetCursorPos(point2.X, point2.Y))
+				{
+					throw new InvalidOperationException("Windows 无法将鼠标移到选定位置。");
+				}
+				if (options.HoldPointer)
+				{
+					mouse_event(2u, 0u, 0u, 0u, UIntPtr.Zero);
+					flag2 = true;
+				}
+				Pause(650, token);
+			}
+			progress(8, "正在采集小红车壁纸窗口…");
+			string item2 = string.Format(Invariant, "gfxcapture=hwnd={0}:capture_cursor=0:max_framerate={1}:width={2}:height={3}:resize_mode=scale_aspect,hwdownload,format=bgra[wall]", intPtr.ToInt64(), options.Fps, options.Width, options.Height);
+			List<string> list = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-filter_complex", item2, "-map", "[wall]" };
+			if (options.Image)
+			{
+				Pause((int)(options.FrameTime * 1000m), token);
+				list.AddRange(new string[7] { "-frames:v", "1", "-threads", "1", "-update", "1", image });
+			}
+			else
+			{
+				list.AddRange(new string[14]
+				{
+					"-t",
+					Number(options.Seconds),
+					"-an",
+					"-c:v",
+					"libx264",
+					"-preset",
+					"veryfast",
+					"-crf",
+					"18",
+					"-pix_fmt",
+					(options.Width % 2 == 0 && options.Height % 2 == 0) ? "yuv420p" : "yuv444p",
+					"-movflags",
+					"+faststart",
+					video
+				});
+			}
+			Run(ffmpeg, list, progress, token, TimeSpan.FromSeconds((double)options.Seconds + 35.0));
+		}
+		finally
+		{
+			if (flag2)
+			{
+				mouse_event(4u, 0u, 0u, 0u, UIntPtr.Zero);
+			}
+			if (flag && GetCursorPos(out var point3) && point3.X == point2.X && point3.Y == point2.Y)
+			{
+				SetCursorPos(point.X, point.Y);
+			}
+			try
+			{
+				LaunchEngine(engine, "-control", "closeWallpaper", "-location", text3);
+			}
+			catch (Exception ex) when (ex is Win32Exception || ex is InvalidOperationException || ex is IOException)
+			{
+			}
+		}
+	}
+
+	private static Point WindowPoint(IntPtr handle, double x, double y)
+	{
+		if (!GetClientRect(handle, out var rect) || rect.Right <= 0 || rect.Bottom <= 0)
+		{
+			throw new InvalidOperationException("无法读取壁纸窗口的可交互区域。");
+		}
+		Point point = new Point
+		{
+			X = Math.Max(0, Math.Min(rect.Right - 1, (int)(x * (double)rect.Right))),
+			Y = Math.Max(0, Math.Min(rect.Bottom - 1, (int)(y * (double)rect.Bottom)))
+		};
+		if (!ClientToScreen(handle, ref point))
+		{
+			throw new InvalidOperationException("无法定位选定的壁纸位置。");
+		}
+		return point;
+	}
+
+	private static void Pause(int milliseconds, CancellationToken token)
+	{
+		if (token.WaitHandle.WaitOne(milliseconds))
+		{
+			token.ThrowIfCancellationRequested();
+		}
+	}
+
+	private static void LaunchEngine(string exe, params string[] args)
+	{
+		using (Process.Start(new ProcessStartInfo(exe, Args(args))
+		{
+			UseShellExecute = false,
+			WorkingDirectory = Path.GetDirectoryName(exe)
+		}))
+		{
+		}
+	}
+
+	private static string FindFfmpeg()
+	{
+		string text = Path.Combine(AppRoot, "runtime", "ffmpeg", "ffmpeg.exe");
+		if (File.Exists(text))
+		{
+			return text;
+		}
+		string[] array = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';');
+		for (int i = 0; i < array.Length; i++)
+		{
+			string text2 = array[i].Trim().Trim('"');
+			if (Path.IsPathRooted(text2))
+			{
+				string text3 = Path.Combine(text2, "ffmpeg.exe");
+				if (File.Exists(text3))
+				{
+					return text3;
+				}
+			}
+		}
+		return null;
+	}
+
+	private static void Run(string exe, IEnumerable<string> args, Action<int, string> progress, CancellationToken token, TimeSpan? timeout = null)
+	{
+		Queue<string> errors = new Queue<string>();
+		Action<string> onLine = delegate(string line)
+		{
+			if (!string.IsNullOrWhiteSpace(line))
+			{
+				string[] array = line.Split(' ');
+				if (array.Length == 3 && array[0] == "PROGRESS" && int.TryParse(array[1], out var result) && int.TryParse(array[2], out var result2) && result2 > 0)
+				{
+					progress(4 + (int)(88.0 * Math.Max(0.0, Math.Min(1.0, (double)result / (double)result2))), $"正在渲染 {result} / {result2} 帧…");
+				}
+				else if (line != "OK")
+				{
+					lock (errors)
+					{
+						if (errors.Count == 8)
+						{
+							errors.Dequeue();
+						}
+						errors.Enqueue((line.Length > 400) ? line.Substring(0, 400) : line);
+					}
+				}
+			}
+		};
+		using Process process = new Process();
+		process.StartInfo = new ProcessStartInfo(exe, Args(args))
+		{
+			UseShellExecute = false,
+			CreateNoWindow = true,
+			RedirectStandardOutput = true,
+			RedirectStandardError = true,
+			StandardOutputEncoding = Encoding.UTF8,
+			StandardErrorEncoding = Encoding.UTF8,
+			WorkingDirectory = AppRoot
+		};
+		process.StartInfo.EnvironmentVariables["PYTHONUTF8"] = "1";
+		process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+		{
+			onLine(e.Data);
+		};
+		process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+		{
+			onLine(e.Data);
+		};
+		token.ThrowIfCancellationRequested();
+		process.Start();
+		process.BeginOutputReadLine();
+		process.BeginErrorReadLine();
+		Stopwatch stopwatch = Stopwatch.StartNew();
+		while (!process.WaitForExit(100))
+		{
+			if (token.IsCancellationRequested || (timeout.HasValue && !(stopwatch.Elapsed < timeout.Value)))
+			{
+				try
+				{
+					process.Kill();
+				}
+				catch (InvalidOperationException)
+				{
+				}
+				catch (Win32Exception)
+				{
+				}
+				process.WaitForExit(1500);
+				token.ThrowIfCancellationRequested();
+				throw new InvalidOperationException("窗口采集超时，请确认壁纸正在播放。");
+			}
+		}
+		process.WaitForExit();
+		token.ThrowIfCancellationRequested();
+		if (process.ExitCode != 0)
+		{
+			string text;
+			lock (errors)
+			{
+				text = string.Join(Environment.NewLine, errors);
+			}
+			throw new InvalidOperationException("导出组件退出，代码 " + process.ExitCode + ((text.Length == 0) ? "。" : (Environment.NewLine + text)));
+		}
+	}
+
+	private static void DemandOutput(string path)
+	{
+		if (!File.Exists(path) || new FileInfo(path).Length == 0L)
+		{
+			throw new IOException("导出组件未生成有效的输出文件。");
+		}
+	}
+
+	private static void TryDelete(string path)
+	{
+		try
+		{
+			File.Delete(path);
+		}
+		catch (IOException)
+		{
+		}
+		catch (UnauthorizedAccessException)
+		{
+		}
+	}
+
+	private static string Number(decimal value)
+	{
+		return value.ToString(Invariant);
+	}
+
+	private static string Args(IEnumerable<string> arguments)
+	{
+		return string.Join(" ", arguments.Select(Quote));
+	}
+
+	private static string Quote(string value)
+	{
+		StringBuilder stringBuilder = new StringBuilder().Append('"');
+		int num = 0;
+		foreach (char c in value)
+		{
+			if (c == '\\')
+			{
+				num++;
+				continue;
+			}
+			stringBuilder.Append('\\', (c == '"') ? (num * 2 + 1) : num).Append(c);
+			num = 0;
+		}
+		return stringBuilder.Append('\\', num * 2).Append('"').ToString();
+	}
+
+	[DllImport("user32.dll")]
+	private static extern bool GetClientRect(IntPtr window, out Rect rect);
+
+	[DllImport("user32.dll")]
+	private static extern bool ClientToScreen(IntPtr window, ref Point point);
+
+	[DllImport("user32.dll")]
+	private static extern bool GetCursorPos(out Point point);
+
+	[DllImport("user32.dll")]
+	private static extern bool SetCursorPos(int x, int y);
+
+	[DllImport("user32.dll")]
+	private static extern IntPtr WindowFromPoint(Point point);
+
+	[DllImport("user32.dll")]
+	private static extern bool IsChild(IntPtr parent, IntPtr child);
+
+	[DllImport("user32.dll")]
+	private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+	private static extern IntPtr FindWindow(string className, string title);
+
+	[DllImport("user32.dll")]
+	private static extern bool SetForegroundWindow(IntPtr window);
+}
