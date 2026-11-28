@@ -1,25 +1,24 @@
-﻿# WallpaperStudio 1.2 source snapshot
+# 壁纸工坊 2.0
 
-This snapshot targets 64-bit Windows and .NET Framework 4.8. The C# files were reconstructed from the released `WallpaperStudioPortable.exe` using ILSpyCmd 9.1.0.7988. Decompilation recovers the program structure and behavior. Original comments, local names, and source file boundaries can differ, and the rebuilt assembly has a different SHA-256. The SDK project and portable-build script are reconstruction files.
+解压整个便携包，双击 `WallpaperStudioPortable.exe`。程序适用于已具备 .NET Framework 4.8 的 64 位 Windows 10 / 11。场景渲染由内置 C# 渲染器完成，FFmpeg 随包提供。
 
-- Original executable SHA-256 is `2A14625D03AC4767FB5F6C6795CE78920E13502A4F0D34005F8C24AE7BDE7AD3`.
-- The application manifest was extracted from the executable. `app.config`, `renderer/`, and `README-release.md` preserve the original release bytes.
-- `renderer/LICENSE-WPE2M` and `licenses/` contain the shipped third-party notices. The runtime uses Python 3.12.10 (x64), Pillow 12.3.0, NumPy 2.5.1, LZ4 4.4.5, and the bundled Gyan FFmpeg build. When staging the portable app, the original runtime directory supplies these dependencies with their licenses.
+1. 打开后会读取当前 Wallpaper Engine 所在 Steam 库的安装与工坊记录。壁纸重新订阅或删除后，等 Steam 同步，再点「重新扫描」。也可以用「添加目录」或拖入本地工程。视频壁纸和小红车自带的壁纸会被跳过。
+2. 选择壁纸后先显示封面。点「渲染预览」查看实际画面。在预览上拖框选取 X 区域，或单击选点。选择「悬停」或「按住左键」后可点「验证 X 效果」。验证和导出都会把鼠标移到所选区域中心，交互大小由壁纸控制。
+3. 选中带自定义属性的壁纸后，点击「壁纸设置」。可调开关、数值、下拉选项、颜色和文字。点「应用并预览」检查效果，导出时会使用同一套设置。设置在本次运行内按壁纸保留，可恢复作者默认值。文件、目录和快捷方式类属性暂不支持。
+4. 需要拖动、切换或持续操作时，在「X 交互」中选「实时操作」。点导出后直接在弹出的小红车窗口操作，效果出现时按 F8。采集使用同一个窗口。若 F8 被占用，可用控制条上的「3 秒后采集」。
+4. 可识别原始尺寸的壁纸默认使用该尺寸。选择 100%、75%、50%、25% 或手动填写宽高。没有固定画布的网页、无法识别原始尺寸的项目须手动填写。每边最多 8192 像素，总像素最多 3400 万。奇数宽高的 MP4 使用 H.264 4:4:4，部分播放器可能需要更换解码器。超过上限时，等比预设会缩小到可输出尺寸。
+5. 「输出帧率」默认 60 FPS，可从下拉列表选择或手动输入 1–120。小红车采集完成后会显示输出帧率和估算的采集帧率。画面更新速度受小红车「设置 → 性能」的帧率、显示器刷新率和机器性能影响。视频仅含画面。
 
-## Build
+## 导出方式
 
-Install a .NET SDK with C# 12 support (SDK 8 or newer) and the .NET Framework 4.8 Developer Pack. The build was verified with .NET SDK 10.0.302.
+- 「小红车窗口采集」使用 Wallpaper Engine 播放本地场景和网页。请先运行 Wallpaper Engine。采集需要 Windows Graphics Capture，推荐 Windows 10 1903 或更新版本。效果取决于壁纸本身，只有自带鼠标交互的壁纸才会响应选点。
+- 「内置场景渲染」可离线处理部分二维场景。带 SceneScript、自定义着色器、复杂粒子或三维资产的壁纸通过小红车窗口采集。网页壁纸使用窗口采集。应用程序壁纸仅列出。
 
-```powershell
-dotnet build .\WallpaperStudioPortable.csproj -c Release
-```
+## 从源码构建
 
-## Stage a portable folder
+安装 .NET Framework 4.8 开发人员工具包后，用 `dotnet build WallpaperStudio.csproj -c Release` 编译。要制作完整免安装包，请运行 `Build-Portable.ps1 -FfmpegDirectory <包含 ffmpeg.exe 和许可文件的目录>`。
 
-Run the build script from this snapshot directory with the matching release's `runtime` folder. Replace the example absolute path with the location of your extracted portable release. The script stages the rebuilt executable, release config, renderer, documentation, and runtime. It expects a new output directory.
+## 第三方项目
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Build-Portable.ps1 -RuntimeDirectory 'C:\path\WallpaperStudio-1.2\runtime' -OutputDirectory '.\artifacts\portable'
-```
-
-Run `WallpaperStudioPortable.exe` in the new folder. Wallpaper Engine is required for native window capture. For the original release's usage instructions, see [README-release.md](README-release.md).
+- [WPE2M](https://github.com/MamadXV/WPE2M) 提供场景渲染参考。MIT 许可随便携包提供。
+- [FFmpeg](https://ffmpeg.org/) 由 [Gyan](https://www.gyan.dev/ffmpeg/builds/) 构建。GPL 许可、源代码入口及构建说明随便携包提供。

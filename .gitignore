@@ -1,6 +1,7 @@
-/bin/
-/obj/
-/artifacts/
-__pycache__/
-*.pyc
+bin/
+obj/
+dist/
+test-build/
+.vs/
 *.user
+*.suo
