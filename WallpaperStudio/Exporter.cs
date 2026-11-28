@@ -8,8 +8,10 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace WallpaperStudio;
@@ -37,6 +39,10 @@ internal static class Exporter
 	private static readonly string AppRoot = AppDomain.CurrentDomain.BaseDirectory;
 
 	private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+
+	private static readonly Regex FpsSummary = new Regex("[0-9]+ frames in, ([0-9]+) frames out; [0-9]+ frames dropped, ([0-9]+) frames duplicated", RegexOptions.CultureInvariant);
+
+	private static readonly Regex NativePropertiesFormat = new Regex("\\A\\{\\s*(?:\"[A-Za-z0-9_]{1,64}\"\\s*:\\s*(?:true|false|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?))(?:\\s*,\\s*\"[A-Za-z0-9_]{1,64}\"\\s*:\\s*(?:true|false|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?))*\\s*\\}\\z", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100.0));
 
 	public static bool EngineRunning(string engine)
 	{
@@ -69,6 +75,51 @@ internal static class Exporter
 			}
 		}
 		return false;
+	}
+
+	public static int? ReadNativeFpsLimit(string engine)
+	{
+		if (string.IsNullOrEmpty(engine))
+		{
+			return null;
+		}
+		string text = Path.Combine(Path.GetDirectoryName(engine), "config.json");
+		try
+		{
+			FileInfo fileInfo = new FileInfo(text);
+			if (!fileInfo.Exists || fileInfo.Length > 8388608)
+			{
+				return null;
+			}
+			if (!(new JavaScriptSerializer
+			{
+				MaxJsonLength = 8388608,
+				RecursionLimit = 100
+			}.DeserializeObject(File.ReadAllText(text)) is IDictionary<string, object> dictionary))
+			{
+				return null;
+			}
+			foreach (KeyValuePair<string, object> item in dictionary)
+			{
+				if (StringComparer.OrdinalIgnoreCase.Equals(item.Key, Environment.UserName) && int.TryParse(Convert.ToString(JsonMember(JsonMember(JsonMember(item.Value, "general"), "user"), "fps"), Invariant), out var result) && result >= 1 && result <= 1000)
+				{
+					return result;
+				}
+			}
+		}
+		catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is InvalidOperationException)
+		{
+		}
+		return null;
+	}
+
+	private static object JsonMember(object parent, string name)
+	{
+		if (!(parent is IDictionary<string, object> dictionary) || !dictionary.TryGetValue(name, out var value))
+		{
+			return null;
+		}
+		return value;
 	}
 
 	public static Size? ProbeSize(string folder)
@@ -216,44 +267,62 @@ internal static class Exporter
 			throw new InvalidOperationException("该壁纸没有可打开的项目入口。");
 		}
 		string text3 = "Wallpaper Studio " + Guid.NewGuid().ToString("N");
-		Rectangle bounds = Screen.PrimaryScreen.Bounds;
-		double num = (options.PointerX.HasValue ? Math.Min(1.0, Math.Min((double)bounds.Width / (double)options.Width, (double)bounds.Height / (double)options.Height)) : 1.0);
-		int num2 = Math.Max(2, (int)((double)options.Width * num));
-		int num3 = Math.Max(2, (int)((double)options.Height * num));
-		IntPtr intPtr = IntPtr.Zero;
+		Rectangle workingArea = Screen.PrimaryScreen.WorkingArea;
+		bool num = options.PointerX.HasValue || options.BeforeCapture != null;
+		int num2 = ((options.BeforeCapture != null) ? 110 : 0);
+		double num3 = (num ? Math.Min(1.0, Math.Min((double)workingArea.Width / (double)options.Width, (double)Math.Max(2, workingArea.Height - num2) / (double)options.Height)) : 1.0);
+		int num4 = Math.Max(2, (int)((double)options.Width * num3));
+		int num5 = Math.Max(2, (int)((double)options.Height * num3));
+		int num6 = (num ? (workingArea.Left + (workingArea.Width - num4) / 2) : workingArea.Left);
+		IntPtr handle = IntPtr.Zero;
 		Point point = default(Point);
-		Point point2 = default(Point);
+		Point captureCursor = default(Point);
 		bool flag = false;
 		bool flag2 = false;
+		Action action = null;
 		try
 		{
 			progress(4, "正在打开小红车壁纸窗口…");
-			LaunchEngine(engine, "-control", "openWallpaper", "-file", text2, "-playInWindow", text3, "-borderless", "true", "-activate", "true", "-x", Number(bounds.X), "-y", Number(bounds.Y), "-width", Number(num2), "-height", Number(num3));
+			LaunchEngine(engine, "-control", "openWallpaper", "-file", text2, "-playInWindow", text3, "-borderless", "true", "-activate", "true", "-x", Number(num6), "-y", Number(workingArea.Y), "-width", Number(num4), "-height", Number(num5));
 			Stopwatch stopwatch = Stopwatch.StartNew();
-			while (intPtr == IntPtr.Zero && stopwatch.Elapsed < TimeSpan.FromSeconds(15.0))
+			while (handle == IntPtr.Zero && stopwatch.Elapsed < TimeSpan.FromSeconds(15.0))
 			{
 				Pause(150, token);
-				intPtr = FindWindow(null, text3);
+				handle = FindWindow(null, text3);
 			}
-			if (intPtr == IntPtr.Zero)
+			if (handle == IntPtr.Zero)
 			{
 				throw new InvalidOperationException("找不到小红车壁纸窗口。请先启动 Wallpaper Engine，再重试。");
 			}
-			SetForegroundWindow(intPtr);
+			SetForegroundWindow(handle);
 			Pause(800, token);
+			if (!string.IsNullOrWhiteSpace(options.NativeProperties))
+			{
+				ApplyNativeProperties(engine, text3, options.NativeProperties);
+				Pause(300, token);
+			}
 			if (options.PointerX.HasValue && options.PointerY.HasValue)
 			{
-				point2 = WindowPoint(intPtr, options.PointerX.Value, options.PointerY.Value);
-				IntPtr intPtr2 = WindowFromPoint(point2);
-				if (intPtr2 != intPtr && !IsChild(intPtr, intPtr2))
+				captureCursor = WindowPoint(handle, options.PointerX.Value, options.PointerY.Value);
+				IntPtr intPtr = WindowFromPoint(captureCursor);
+				if (intPtr != handle && !IsChild(handle, intPtr))
 				{
 					throw new InvalidOperationException("选点被其他窗口挡住了。请让壁纸窗口保持在前面再试。");
 				}
 				flag = GetCursorPos(out point);
-				if (!SetCursorPos(point2.X, point2.Y))
+				action = delegate
 				{
-					throw new InvalidOperationException("Windows 无法将鼠标移到选定位置。");
-				}
+					IntPtr intPtr2 = WindowFromPoint(captureCursor);
+					if (intPtr2 != handle && !IsChild(handle, intPtr2))
+					{
+						throw new InvalidOperationException("壁纸交互区域被遮挡，已停止采集。请保持壁纸窗口可见。");
+					}
+					if ((!GetCursorPos(out var point3) || point3.X != captureCursor.X || point3.Y != captureCursor.Y) && !SetCursorPos(captureCursor.X, captureCursor.Y))
+					{
+						throw new InvalidOperationException("Windows 无法将鼠标移到选定位置。");
+					}
+				};
+				action();
 				if (options.HoldPointer)
 				{
 					mouse_event(2u, 0u, 0u, 0u, UIntPtr.Zero);
@@ -261,35 +330,24 @@ internal static class Exporter
 				}
 				Pause(650, token);
 			}
+			options.BeforeCapture?.Invoke(handle, token);
+			token.ThrowIfCancellationRequested();
 			progress(8, "正在采集小红车壁纸窗口…");
-			string item2 = string.Format(Invariant, "gfxcapture=hwnd={0}:capture_cursor=0:max_framerate={1}:width={2}:height={3}:resize_mode=scale_aspect,hwdownload,format=bgra[wall]", intPtr.ToInt64(), options.Fps, options.Width, options.Height);
-			List<string> list = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-filter_complex", item2, "-map", "[wall]" };
 			if (options.Image)
 			{
+				string text4 = NativeSource(handle, options.Width, options.Height, 30) + ",hwdownload,format=bgra[wall]";
+				string[] args = new string[16]
+				{
+					"-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-filter_complex", text4, "-map", "[wall]", "-frames:v",
+					"1", "-threads", "1", "-update", "1", image
+				};
 				Pause((int)(options.FrameTime * 1000m), token);
-				list.AddRange(new string[7] { "-frames:v", "1", "-threads", "1", "-update", "1", image });
+				Run(ffmpeg, args, progress, token, TimeSpan.FromSeconds(35.0), null, action);
 			}
 			else
 			{
-				list.AddRange(new string[14]
-				{
-					"-t",
-					Number(options.Seconds),
-					"-an",
-					"-c:v",
-					"libx264",
-					"-preset",
-					"veryfast",
-					"-crf",
-					"18",
-					"-pix_fmt",
-					(options.Width % 2 == 0 && options.Height % 2 == 0) ? "yuv420p" : "yuv444p",
-					"-movflags",
-					"+faststart",
-					video
-				});
+				CaptureVideo(handle, options, ffmpeg, video, ReadNativeFpsLimit(engine), progress, token, action);
 			}
-			Run(ffmpeg, list, progress, token, TimeSpan.FromSeconds((double)options.Seconds + 35.0));
 		}
 		finally
 		{
@@ -297,7 +355,7 @@ internal static class Exporter
 			{
 				mouse_event(4u, 0u, 0u, 0u, UIntPtr.Zero);
 			}
-			if (flag && GetCursorPos(out var point3) && point3.X == point2.X && point3.Y == point2.Y)
+			if (flag && GetCursorPos(out var point2) && point2.X == captureCursor.X && point2.Y == captureCursor.Y)
 			{
 				SetCursorPos(point.X, point.Y);
 			}
@@ -308,6 +366,107 @@ internal static class Exporter
 			catch (Exception ex) when (ex is Win32Exception || ex is InvalidOperationException || ex is IOException)
 			{
 			}
+		}
+	}
+
+	private static string NativeSource(IntPtr handle, int width, int height, int captureFps)
+	{
+		return string.Format(Invariant, "gfxcapture=hwnd={0}:capture_cursor=0:max_framerate={1}:width={2}:height={3}:resize_mode=scale_aspect", handle.ToInt64(), captureFps, width, height);
+	}
+
+	private static void CaptureVideo(IntPtr handle, ExportOptions options, string ffmpeg, string video, int? sourceLimit, Action<int, string> progress, CancellationToken token, Action maintainPointer)
+	{
+		int frameCount = Math.Max(1, (int)Math.Round(options.Seconds * (decimal)options.Fps, MidpointRounding.AwayFromZero));
+		int captureFps = Math.Max(60, options.Fps * 2);
+		string text = "fps=fps=" + Number(options.Fps) + ":start_time=0";
+		string text2 = ((sourceLimit.HasValue && sourceLimit.Value < options.Fps) ? ("hwdownload,format=bgra," + text) : (text + ",hwdownload,format=bgra"));
+		string text3 = NativeSource(handle, options.Width, options.Height, captureFps) + "," + text2 + "[wall]";
+		string text4 = ((options.Width % 2 == 0 && options.Height % 2 == 0) ? "yuv420p" : "yuv444p");
+		string[] args = new string[34]
+		{
+			"-hide_banner",
+			"-nostdin",
+			"-loglevel",
+			"level+verbose",
+			"-nostats",
+			"-stats_period",
+			"0.25",
+			"-progress",
+			"pipe:1",
+			"-y",
+			"-filter_complex_threads",
+			"2",
+			"-filter_complex",
+			text3,
+			"-map",
+			"[wall]",
+			"-frames:v",
+			Number(frameCount),
+			"-fps_mode",
+			"passthrough",
+			"-an",
+			"-c:v",
+			"libx264",
+			"-preset",
+			"ultrafast",
+			"-tune",
+			"zerolatency",
+			"-crf",
+			"19",
+			"-pix_fmt",
+			text4,
+			"-movflags",
+			"+faststart",
+			video
+		};
+		int encoded = 0;
+		int sampled = 0;
+		int duplicated = 0;
+		Run(ffmpeg, args, progress, token, TimeSpan.FromSeconds((double)options.Seconds + 35.0), delegate(string line)
+		{
+			if (line.StartsWith("frame=", StringComparison.Ordinal) && int.TryParse(line.Substring(6), out var result))
+			{
+				encoded = result;
+				int arg = 8 + (int)(90.0 * (double)Math.Min(frameCount, encoded) / (double)frameCount);
+				progress(arg, $"正在采集 {encoded} / {frameCount} 帧…");
+			}
+			else if (line.Contains("Parsed_fps_") && line.Contains(" frames duplicated"))
+			{
+				Match match = FpsSummary.Match(line);
+				if (match.Success && int.TryParse(match.Groups[1].Value, out var result2) && result2 >= sampled && int.TryParse(match.Groups[2].Value, out var result3))
+				{
+					sampled = result2;
+					duplicated = result3;
+				}
+			}
+		}, maintainPointer);
+		if (encoded != frameCount)
+		{
+			throw new InvalidOperationException($"壁纸窗口提前结束，只录到 {encoded} / {frameCount} 帧。");
+		}
+		if (sampled > 0)
+		{
+			options.NativeCapturedFps = (double)Math.Max(0, sampled - duplicated) * (double)options.Fps / (double)sampled;
+		}
+	}
+
+	internal static void ApplyNativeProperties(string engine, string windowTitle, string json)
+	{
+		if (string.IsNullOrWhiteSpace(json) || json.Trim() == "{}")
+		{
+			return;
+		}
+		if (json.Length > 8192 || !NativePropertiesFormat.IsMatch(json))
+		{
+			throw new ArgumentException("小红车壁纸属性必须由有效的属性名和数值或开关组成。", "json");
+		}
+		string arguments = "-control applyProperties -properties RAW~(" + json + ")~END -location " + Quote(windowTitle);
+		using (Process.Start(new ProcessStartInfo(engine, arguments)
+		{
+			UseShellExecute = false,
+			WorkingDirectory = Path.GetDirectoryName(engine)
+		}))
+		{
 		}
 	}
 
@@ -371,19 +530,20 @@ internal static class Exporter
 		return null;
 	}
 
-	private static void Run(string exe, IEnumerable<string> args, Action<int, string> progress, CancellationToken token, TimeSpan? timeout = null)
+	private static void Run(string exe, IEnumerable<string> args, Action<int, string> progress, CancellationToken token, TimeSpan? timeout = null, Action<string> observe = null, Action maintain = null)
 	{
 		Queue<string> errors = new Queue<string>();
 		Action<string> onLine = delegate(string line)
 		{
 			if (!string.IsNullOrWhiteSpace(line))
 			{
+				observe?.Invoke(line);
 				string[] array = line.Split(' ');
 				if (array.Length == 3 && array[0] == "PROGRESS" && int.TryParse(array[1], out var result) && int.TryParse(array[2], out var result2) && result2 > 0)
 				{
 					progress(4 + (int)(88.0 * Math.Max(0.0, Math.Min(1.0, (double)result / (double)result2))), $"正在渲染 {result} / {result2} 帧…");
 				}
-				else if (line != "OK")
+				else if (line != "OK" && (observe == null || line.Contains("[error]") || line.Contains("[fatal]") || line.Contains("[warning]")))
 				{
 					lock (errors)
 					{
@@ -421,24 +581,32 @@ internal static class Exporter
 		process.BeginOutputReadLine();
 		process.BeginErrorReadLine();
 		Stopwatch stopwatch = Stopwatch.StartNew();
-		while (!process.WaitForExit(100))
+		try
 		{
-			if (token.IsCancellationRequested || (timeout.HasValue && !(stopwatch.Elapsed < timeout.Value)))
+			while (!process.WaitForExit(50))
 			{
-				try
-				{
-					process.Kill();
-				}
-				catch (InvalidOperationException)
-				{
-				}
-				catch (Win32Exception)
-				{
-				}
-				process.WaitForExit(1500);
 				token.ThrowIfCancellationRequested();
-				throw new InvalidOperationException("窗口采集超时，请确认壁纸正在播放。");
+				if (timeout.HasValue && stopwatch.Elapsed >= timeout.Value)
+				{
+					throw new InvalidOperationException("窗口采集超时，请确认壁纸正在播放。");
+				}
+				maintain?.Invoke();
 			}
+		}
+		catch
+		{
+			try
+			{
+				process.Kill();
+			}
+			catch (InvalidOperationException)
+			{
+			}
+			catch (Win32Exception)
+			{
+			}
+			process.WaitForExit(1500);
+			throw;
 		}
 		process.WaitForExit();
 		token.ThrowIfCancellationRequested();

@@ -2,16 +2,121 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace WallpaperStudio;
 
 internal sealed class StudioForm : Form
 {
+	private sealed class InteractionProperty
+	{
+		public string Id;
+
+		public string Label;
+
+		public object Initial;
+
+		public decimal Minimum;
+
+		public decimal Maximum;
+
+		public decimal Step;
+
+		public int Precision;
+
+		public static List<InteractionProperty> Read(WallpaperItem item)
+		{
+			List<InteractionProperty> list = new List<InteractionProperty>();
+			if (item == null || (item.Kind != "Scene" && item.Kind != "Web"))
+			{
+				return list;
+			}
+			try
+			{
+				FileInfo fileInfo = new FileInfo(Path.Combine(item.DirectoryPath, "project.json"));
+				if (!fileInfo.Exists || fileInfo.Length > 1048576)
+				{
+					return list;
+				}
+				if (!(Value(Value(new JavaScriptSerializer
+				{
+					MaxJsonLength = 1048576,
+					RecursionLimit = 40
+				}.DeserializeObject(File.ReadAllText(fileInfo.FullName)) as Dictionary<string, object>, "general") as Dictionary<string, object>, "properties") is Dictionary<string, object> dictionary))
+				{
+					return list;
+				}
+				foreach (KeyValuePair<string, object> item2 in dictionary)
+				{
+					if (list.Count == 24)
+					{
+						break;
+					}
+					if (!Regex.IsMatch(item2.Key, "\\A[A-Za-z0-9_]{1,64}\\z"))
+					{
+						continue;
+					}
+					Dictionary<string, object> dictionary2 = item2.Value as Dictionary<string, object>;
+					string text = (Value(dictionary2, "text") as string) ?? item2.Key;
+					if (Regex.IsMatch((item2.Key + " " + text).Replace("-", "").Replace("_", "").Replace(" ", ""), "xray|透视|透視|透明度", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+					{
+						InteractionProperty interactionProperty = new InteractionProperty
+						{
+							Id = item2.Key,
+							Label = ((text.Length <= 90) ? text : text.Substring(0, 90))
+						};
+						object obj = Value(dictionary2, "value");
+						string text2 = Value(dictionary2, "type") as string;
+						decimal result;
+						if (text2 == "bool" && obj is bool)
+						{
+							interactionProperty.Initial = obj;
+						}
+						else if (text2 == "slider" && DecimalValue(obj, out result) && DecimalValue(Value(dictionary2, "min"), out interactionProperty.Minimum) && DecimalValue(Value(dictionary2, "max"), out interactionProperty.Maximum) && interactionProperty.Maximum > interactionProperty.Minimum)
+						{
+							interactionProperty.Initial = result;
+							interactionProperty.Step = ((DecimalValue(Value(dictionary2, "step"), out var result2) && result2 > 0m) ? result2 : 1m);
+							interactionProperty.Precision = (DecimalValue(Value(dictionary2, "precision"), out var result3) ? ((int)Math.Max(0m, Math.Min(6m, result3))) : 2);
+						}
+						if (interactionProperty.Initial != null)
+						{
+							list.Add(interactionProperty);
+						}
+					}
+				}
+			}
+			catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException || ex is IOException || ex is UnauthorizedAccessException)
+			{
+			}
+			return list;
+		}
+
+		private static object Value(Dictionary<string, object> dictionary, string name)
+		{
+			if (dictionary == null || !dictionary.TryGetValue(name, out var value))
+			{
+				return null;
+			}
+			return value;
+		}
+
+		private static bool DecimalValue(object value, out decimal result)
+		{
+			if (decimal.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out result))
+			{
+				return Math.Abs(result) <= 100000m;
+			}
+			return false;
+		}
+	}
+
 	private static readonly Color Background = Color.FromArgb(22, 27, 37);
 
 	private static readonly Color Surface = Color.FromArgb(32, 39, 52);
@@ -40,6 +145,8 @@ internal sealed class StudioForm : Form
 
 	private readonly Label summary = new Label();
 
+	private readonly Label engineHint = new Label();
+
 	private readonly ProgressBar progressBar = new ProgressBar();
 
 	private readonly ComboBox mode = new ComboBox();
@@ -48,7 +155,7 @@ internal sealed class StudioForm : Form
 
 	private readonly NumericUpDown height = CreateNumber(0m, 0m, 8192m, 1m);
 
-	private readonly NumericUpDown fps = CreateNumber(30m, 12m, 60m, 1m);
+	private readonly ComboBox fps = new ComboBox();
 
 	private readonly NumericUpDown seconds = CreateNumber(12m, 1m, 120m, 1m);
 
@@ -68,7 +175,7 @@ internal sealed class StudioForm : Form
 
 	private readonly Button renderPreview = CreateButton("渲染预览", primary: false);
 
-	private readonly Button clearPoint = CreateButton("清除选点", primary: false);
+	private readonly Button clearPoint = CreateButton("清除区域", primary: false);
 
 	private readonly ComboBox pointerMode = new ComboBox();
 
@@ -88,6 +195,12 @@ internal sealed class StudioForm : Form
 
 	private bool rendering;
 
+	private readonly Button xPropertiesButton = CreateButton("X 属性…", primary: false);
+
+	private List<InteractionProperty> xProperties = new List<InteractionProperty>();
+
+	private Dictionary<string, object> propertyOverrides = new Dictionary<string, object>();
+
 	private readonly ComboBox scaleChoice = new ComboBox();
 
 	private readonly Label baseSizeLabel = new Label();
@@ -99,6 +212,12 @@ internal sealed class StudioForm : Form
 	private int probeVersion;
 
 	private bool probingSize;
+
+	private RectangleF? interactionRegion;
+
+	private PointF? regionStart;
+
+	private PointF regionEnd;
 
 	private WallpaperItem Selected
 	{
@@ -112,9 +231,23 @@ internal sealed class StudioForm : Form
 		}
 	}
 
+	private bool LiveInteraction => pointerMode.SelectedIndex == 2;
+
+	private bool HasNativeInteraction
+	{
+		get
+		{
+			if (!pointer.HasValue && !LiveInteraction)
+			{
+				return propertyOverrides.Count > 0;
+			}
+			return true;
+		}
+	}
+
 	public StudioForm()
 	{
-		Text = "壁纸工坊";
+		Text = "壁纸工坊 1.1";
 		base.Name = "WallpaperStudio";
 		base.StartPosition = FormStartPosition.CenterScreen;
 		base.ClientSize = new Size(1120, 720);
@@ -152,10 +285,22 @@ internal sealed class StudioForm : Form
 		};
 		clearPoint.Click += delegate
 		{
-			pointer = null;
-			UpdatePointer();
+			ClearInteractionRegion();
 		};
-		preview.MouseClick += ChoosePoint;
+		xPropertiesButton.Click += delegate
+		{
+			EditInteractionProperties();
+		};
+		preview.MouseDown += StartRegion;
+		preview.MouseMove += MoveRegion;
+		preview.MouseUp += FinishRegion;
+		preview.MouseCaptureChanged += delegate
+		{
+			if (!preview.Capture && regionStart.HasValue)
+			{
+				AbortRegion();
+			}
+		};
 		search.TextChanged += delegate
 		{
 			RefreshLibrary();
@@ -251,9 +396,10 @@ internal sealed class StudioForm : Form
 		tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 42f));
 		tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 25f));
 		Label control = CreateLabel("壁纸工坊", 23f, FontStyle.Bold, TextMain);
-		Label control2 = CreateLabel("Wallpaper Engine 场景和网页壁纸", 9f, FontStyle.Regular, TextMuted);
+		FormatLabel(engineHint, 9f, FontStyle.Regular, TextMuted);
+		engineHint.Text = "Wallpaper Engine 场景和网页壁纸";
 		tableLayoutPanel.Controls.Add(control, 0, 0);
-		tableLayoutPanel.Controls.Add(control2, 0, 1);
+		tableLayoutPanel.Controls.Add(engineHint, 0, 1);
 		FlowLayoutPanel flowLayoutPanel = Row(wrap: false);
 		flowLayoutPanel.Controls.Add(addDirectory);
 		flowLayoutPanel.Controls.Add(scan);
@@ -310,13 +456,14 @@ internal sealed class StudioForm : Form
 
 	private Control BuildDetails()
 	{
-		TableLayoutPanel tableLayoutPanel = Grid(1, 9, new Padding(15));
+		TableLayoutPanel tableLayoutPanel = Grid(1, 10, new Padding(15));
 		tableLayoutPanel.BackColor = Surface;
 		tableLayoutPanel.Margin = new Padding(8, 0, 0, 0);
 		tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 		tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 31f));
 		tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28f));
 		tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 36f));
+		tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 32f));
 		tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 35f));
 		tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 35f));
 		tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 57f));
@@ -345,15 +492,17 @@ internal sealed class StudioForm : Form
 		tableLayoutPanel2.Controls.Add(CreateLabel("导出方式", 9f, FontStyle.Regular, TextMuted), 0, 0);
 		tableLayoutPanel2.Controls.Add(mode, 1, 0);
 		tableLayoutPanel.Controls.Add(BuildPointerRow(), 0, 3);
-		tableLayoutPanel.Controls.Add(tableLayoutPanel2, 0, 4);
-		tableLayoutPanel.Controls.Add(BuildResolutionRow(), 0, 5);
-		tableLayoutPanel.Controls.Add(SettingsRow(new string[3] { "宽度 (px)", "高度 (px)", "帧率 (FPS)" }, new Control[3] { width, height, fps }), 0, 6);
-		tableLayoutPanel.Controls.Add(SettingsRow(new string[2] { "视频时长 (秒)", "图片取帧时间 (秒)" }, new Control[2] { seconds, frame }), 0, 7);
+		tableLayoutPanel.Controls.Add(BuildInteractionRow(), 0, 4);
+		tableLayoutPanel.Controls.Add(tableLayoutPanel2, 0, 5);
+		tableLayoutPanel.Controls.Add(BuildResolutionRow(), 0, 6);
+		ConfigureFps();
+		tableLayoutPanel.Controls.Add(SettingsRow(new string[3] { "宽度 (px)", "高度 (px)", "输出帧率 (FPS)" }, new Control[3] { width, height, fps }), 0, 7);
+		tableLayoutPanel.Controls.Add(SettingsRow(new string[2] { "视频时长 (秒)", "图片取帧时间 (秒)" }, new Control[2] { seconds, frame }), 0, 8);
 		FlowLayoutPanel flowLayoutPanel = Row(wrap: false);
 		flowLayoutPanel.Controls.Add(exportVideo);
 		flowLayoutPanel.Controls.Add(exportImage);
 		flowLayoutPanel.Controls.Add(openDirectory);
-		tableLayoutPanel.Controls.Add(flowLayoutPanel, 0, 8);
+		tableLayoutPanel.Controls.Add(flowLayoutPanel, 0, 9);
 		return tableLayoutPanel;
 	}
 
@@ -402,6 +551,9 @@ internal sealed class StudioForm : Form
 		{
 			CancellationToken token = operation.Token;
 			result = await Task.Run(() => WallpaperScanner.Scan(roots, token), token);
+			int? num = await Task.Run(() => Exporter.ReadNativeFpsLimit(result.EnginePath), token);
+			engineHint.Text = (num.HasValue ? ("小红车当前设置 " + num.Value + " FPS · 可在小红车「设置 → 性能」调整") : "Wallpaper Engine 场景和网页壁纸");
+			tips.SetToolTip(engineHint, engineHint.Text);
 			while (mode.Items.Count > 1)
 			{
 				mode.Items.RemoveAt(1);
@@ -414,7 +566,7 @@ internal sealed class StudioForm : Form
 			RefreshLibrary();
 			if (Selected != null && mode.Items.Count > 1)
 			{
-				mode.SelectedIndex = ((Selected.Kind == "Web" || pointer.HasValue || Exporter.EngineRunning(result.EnginePath)) ? 1 : 0);
+				mode.SelectedIndex = ((Selected.Kind == "Web" || HasNativeInteraction || Exporter.EngineRunning(result.EnginePath)) ? 1 : 0);
 			}
 			status.Text = ((result.Roots.Count == 0) ? "未找到壁纸库。可点击“添加目录”或拖入本地项目文件夹。" : "扫描完成。");
 		}
@@ -524,6 +676,14 @@ internal sealed class StudioForm : Form
 				mode.SelectedIndex = ((selected.Kind == "Web" || Exporter.EngineRunning(result.EnginePath)) ? 1 : 0);
 			}
 			pointer = null;
+			interactionRegion = null;
+			AbortRegion();
+			if (pointerMode.SelectedIndex >= 0)
+			{
+				pointerMode.SelectedIndex = 0;
+			}
+			xProperties = InteractionProperty.Read(selected);
+			propertyOverrides.Clear();
 			nativePreview = false;
 			SetPreview(LoadCover(selected));
 			ProbeResolution(selected);
@@ -564,10 +724,20 @@ internal sealed class StudioForm : Form
 			MessageBox.Show(this, "请填写 2 至 8192 像素的宽度和高度，总像素最多 3400 万。", Text, MessageBoxButtons.OK, MessageBoxIcon.Asterisk);
 			return;
 		}
-		bool capture = mode.SelectedIndex == 1;
-		if (capture && MessageBox.Show(this, "小红车会打开临时壁纸窗口。选点模式会移动鼠标到壁纸内，请在导出完成前保持鼠标静止。视频只保存画面。", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Asterisk) != DialogResult.OK)
+		int value = 30;
+		if (!asImage && !TryReadFps(out value))
 		{
 			return;
+		}
+		bool capture = mode.SelectedIndex == 1;
+		bool flag = capture && LiveInteraction;
+		if (capture)
+		{
+			string text = (flag ? "保存路径后会打开实时壁纸窗口。在窗口内操作，使 X 效果出现，再按 F8 开始采集。" : (pointer.HasValue ? "采集时会将鼠标移到所选区域中心。请保持鼠标静止。" : "小红车会打开临时壁纸窗口并采集画面。"));
+			if (MessageBox.Show(this, text, Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Asterisk) != DialogResult.OK)
+			{
+				return;
+			}
 		}
 		using SaveFileDialog dialog = new SaveFileDialog
 		{
@@ -588,13 +758,15 @@ internal sealed class StudioForm : Form
 			Width = (int)width.Value,
 			Height = (int)height.Value,
 			Seconds = seconds.Value,
-			Fps = (int)fps.Value,
-			FrameTime = frame.Value,
+			Fps = value,
+			FrameTime = ((flag && asImage) ? 0m : frame.Value),
 			Image = asImage,
 			Capture = capture,
-			PointerX = ((capture && pointer.HasValue) ? new double?(pointer.Value.X) : ((double?)null)),
-			PointerY = ((capture && pointer.HasValue) ? new double?(pointer.Value.Y) : ((double?)null)),
-			HoldPointer = (pointerMode.SelectedIndex == 1)
+			PointerX = ((capture && !flag && pointer.HasValue) ? new double?(pointer.Value.X) : ((double?)null)),
+			PointerY = ((capture && !flag && pointer.HasValue) ? new double?(pointer.Value.Y) : ((double?)null)),
+			HoldPointer = (pointerMode.SelectedIndex == 1),
+			NativeProperties = (capture ? NativePropertyJson() : null),
+			BeforeCapture = (flag ? new Action<IntPtr, CancellationToken>(WaitForLiveCapture) : null)
 		};
 		BeginOperation(isRender: true, "正在准备导出…");
 		string engine = result.EnginePath;
@@ -608,11 +780,11 @@ internal sealed class StudioForm : Form
 			}
 		});
 		int lastProgress = -1;
-		Action<int, string> report = delegate(int value, string message)
+		Action<int, string> report = delegate(int num, string message)
 		{
-			if (Interlocked.Exchange(ref lastProgress, value) != value)
+			if (Interlocked.Exchange(ref lastProgress, num) != num)
 			{
-				((IProgress<Tuple<int, string>>)uiProgress).Report(Tuple.Create(value, message));
+				((IProgress<Tuple<int, string>>)uiProgress).Report(Tuple.Create(num, message));
 			}
 		};
 		if (capture)
@@ -625,7 +797,8 @@ internal sealed class StudioForm : Form
 			{
 				Exporter.Export(item, options, engine, report, token);
 			}, token);
-			status.Text = "已保存 · " + options.OutputPath;
+			string text2 = (asImage ? "" : (options.NativeCapturedFps.HasValue ? $" · 输出 {options.Fps} FPS，采集约 {options.NativeCapturedFps.Value:0.#} FPS" : (" · 输出 " + options.Fps + " FPS")));
+			status.Text = "已保存" + text2 + " · " + options.OutputPath;
 			tips.SetToolTip(status, options.OutputPath);
 		}
 		catch (OperationCanceledException)
@@ -684,17 +857,19 @@ internal sealed class StudioForm : Form
 		exportImage.Enabled = flag4;
 		scan.Enabled = flag;
 		addDirectory.Enabled = flag;
-		mode.Enabled = flag && mode.Items.Count > 1 && (selected == null || selected.Kind == "Scene");
+		mode.Enabled = flag && mode.Items.Count > 1 && (selected == null || selected.Kind == "Scene") && !HasNativeInteraction;
 		openDirectory.Enabled = selected != null && flag;
-		NumericUpDown[] array = new NumericUpDown[5] { width, height, seconds, fps, frame };
+		NumericUpDown[] array = new NumericUpDown[4] { width, height, seconds, frame };
 		for (int i = 0; i < array.Length; i++)
 		{
 			array[i].Enabled = flag4;
 		}
+		fps.Enabled = flag;
 		renderPreview.Enabled = flag && flag3 && !probingSize;
 		scaleChoice.Enabled = flag4 && !baseSize.IsEmpty;
-		pointerMode.Enabled = flag && nativePreview;
-		clearPoint.Enabled = flag && pointer.HasValue;
+		pointerMode.Enabled = flag && flag3 && mode.Items.Count > 1;
+		clearPoint.Enabled = flag && (pointer.HasValue || LiveInteraction);
+		xPropertiesButton.Enabled = flag && flag3 && xProperties.Count > 0 && mode.Items.Count > 1;
 		library.Enabled = !rendering;
 		search.Enabled = !rendering;
 	}
@@ -814,6 +989,168 @@ internal sealed class StudioForm : Form
 		label.Margin = Padding.Empty;
 	}
 
+	private string NativePropertyJson()
+	{
+		if (propertyOverrides.Count != 0)
+		{
+			return new JavaScriptSerializer().Serialize(propertyOverrides);
+		}
+		return null;
+	}
+
+	private void EditInteractionProperties()
+	{
+		if (xProperties.Count == 0 || operation != null)
+		{
+			return;
+		}
+		using Form form = new Form();
+		form.Text = "X 交互属性";
+		form.StartPosition = FormStartPosition.CenterParent;
+		form.FormBorderStyle = FormBorderStyle.FixedDialog;
+		bool flag = (form.ShowInTaskbar = false);
+		bool maximizeBox = (form.MinimizeBox = flag);
+		form.MaximizeBox = maximizeBox;
+		form.Font = Font;
+		form.ClientSize = new Size(420, Math.Min(460, 85 + xProperties.Count * 35));
+		TableLayoutPanel tableLayoutPanel = new TableLayoutPanel
+		{
+			Dock = DockStyle.Fill,
+			AutoScroll = true,
+			Padding = new Padding(12),
+			ColumnCount = 2
+		};
+		tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64f));
+		tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36f));
+		Dictionary<string, Func<object>> dictionary = new Dictionary<string, Func<object>>();
+		foreach (InteractionProperty xProperty in xProperties)
+		{
+			if (!propertyOverrides.TryGetValue(xProperty.Id, out var value))
+			{
+				value = xProperty.Initial;
+			}
+			Label control = new Label
+			{
+				Text = xProperty.Label,
+				Dock = DockStyle.Fill,
+				TextAlign = ContentAlignment.MiddleLeft
+			};
+			int row = tableLayoutPanel.RowCount++;
+			tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 35f));
+			tableLayoutPanel.Controls.Add(control, 0, row);
+			if (value is bool)
+			{
+				CheckBox check = new CheckBox
+				{
+					Checked = (bool)value,
+					AccessibleName = xProperty.Label,
+					Dock = DockStyle.Fill
+				};
+				tableLayoutPanel.Controls.Add(check, 1, row);
+				dictionary.Add(xProperty.Id, () => check.Checked);
+				continue;
+			}
+			NumericUpDown slider = new NumericUpDown
+			{
+				Minimum = xProperty.Minimum,
+				Maximum = xProperty.Maximum,
+				Increment = xProperty.Step,
+				DecimalPlaces = xProperty.Precision,
+				AccessibleName = xProperty.Label,
+				Dock = DockStyle.Fill
+			};
+			slider.Value = Math.Max(slider.Minimum, Math.Min(slider.Maximum, (decimal)value));
+			tableLayoutPanel.Controls.Add(slider, 1, row);
+			dictionary.Add(xProperty.Id, () => slider.Value);
+		}
+		FlowLayoutPanel flowLayoutPanel = new FlowLayoutPanel
+		{
+			Dock = DockStyle.Bottom,
+			Height = 42,
+			FlowDirection = FlowDirection.RightToLeft,
+			Padding = new Padding(8, 0, 8, 0)
+		};
+		Button button = new Button
+		{
+			Text = "应用",
+			DialogResult = DialogResult.OK,
+			AutoSize = true
+		};
+		Button value2 = new Button
+		{
+			Text = "恢复壁纸默认值",
+			DialogResult = DialogResult.Retry,
+			AutoSize = true
+		};
+		flowLayoutPanel.Controls.Add(button);
+		flowLayoutPanel.Controls.Add(value2);
+		flowLayoutPanel.Controls.Add(new Button
+		{
+			Text = "取消",
+			DialogResult = DialogResult.Cancel,
+			AutoSize = true
+		});
+		form.Controls.Add(tableLayoutPanel);
+		form.Controls.Add(flowLayoutPanel);
+		form.AcceptButton = button;
+		switch (form.ShowDialog(this))
+		{
+		case DialogResult.OK:
+			propertyOverrides = dictionary.ToDictionary((KeyValuePair<string, Func<object>> kv) => kv.Key, (KeyValuePair<string, Func<object>> kv) => kv.Value());
+			mode.SelectedIndex = 1;
+			break;
+		case DialogResult.Retry:
+			propertyOverrides.Clear();
+			break;
+		}
+		RefreshActions();
+	}
+
+	private void WaitForLiveCapture(IntPtr wallpaper, CancellationToken token)
+	{
+		TaskCompletionSource<bool> ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+		LiveCaptureBar bar = null;
+		BeginInvoke((Action)delegate
+		{
+			if (token.IsCancellationRequested)
+			{
+				return;
+			}
+			try
+			{
+				bar = new LiveCaptureBar(wallpaper, ready);
+				bar.Show();
+			}
+			catch (Exception exception)
+			{
+				ready.TrySetException(exception);
+			}
+		});
+		try
+		{
+			using (token.Register(delegate
+			{
+				ready.TrySetCanceled();
+			}))
+			{
+				ready.Task.GetAwaiter().GetResult();
+			}
+		}
+		finally
+		{
+			if (base.IsHandleCreated)
+			{
+				Invoke((Action)delegate
+				{
+					if (bar != null)
+					{
+						bar.Dispose();
+					}
+				});
+			}
+		}
+	}
+
 	private Control BuildResolutionRow()
 	{
 		TableLayoutPanel tableLayoutPanel = Grid(3, 1, Padding.Empty);
@@ -843,20 +1180,55 @@ internal sealed class StudioForm : Form
 
 	private Control BuildPointerRow()
 	{
-		TableLayoutPanel tableLayoutPanel = Grid(3, 1, Padding.Empty);
-		tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+		FlowLayoutPanel flowLayoutPanel = Row(wrap: false);
+		flowLayoutPanel.Controls.Add(renderPreview);
+		flowLayoutPanel.Controls.Add(clearPoint);
+		flowLayoutPanel.Controls.Add(xPropertiesButton);
+		return flowLayoutPanel;
+	}
+
+	private Control BuildInteractionRow()
+	{
+		TableLayoutPanel tableLayoutPanel = Grid(2, 1, Padding.Empty);
+		tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 80f));
 		tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-		tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-		ConfigureDropDown(pointerMode, "点击预览选点 · 鼠标悬停", "点击预览选点 · 按住左键");
+		tableLayoutPanel.Controls.Add(CreateLabel("X 交互", 9f, FontStyle.Regular, TextMuted), 0, 0);
+		ConfigureDropDown(pointerMode, "在预览画框 · 悬停", "在预览画框 · 按住左键", "实时操作 · F8 开始采集");
 		pointerMode.SelectedIndexChanged += delegate
 		{
+			if (LiveInteraction && mode.Items.Count > 1)
+			{
+				mode.SelectedIndex = 1;
+			}
 			UpdatePointer();
 		};
-		tableLayoutPanel.Controls.Add(renderPreview, 0, 0);
 		tableLayoutPanel.Controls.Add(pointerMode, 1, 0);
-		tableLayoutPanel.Controls.Add(clearPoint, 2, 0);
-		tips.SetToolTip(pointerMode, "渲染预览后点击画面选点。导出时在对应位置悬停或按住鼠标，触发壁纸已有的交互效果。");
+		tips.SetToolTip(pointerMode, "可在渲染预览上拖出 X 区域，或选择实时操作并在小红车窗口按 F8。只有壁纸自身支持相应交互时才会生效。");
 		return tableLayoutPanel;
+	}
+
+	private void ConfigureFps()
+	{
+		fps.Dock = DockStyle.Top;
+		fps.BackColor = Field;
+		fps.ForeColor = TextMain;
+		fps.Margin = new Padding(0, 0, 10, 0);
+		fps.DropDownStyle = ComboBoxStyle.DropDown;
+		fps.MaxLength = 3;
+		fps.Items.AddRange(new object[7] { "24", "30", "48", "50", "60", "90", "120" });
+		fps.Text = "60";
+		tips.SetToolTip(fps, "可选择预设或输入 1–120 的整数。小红车和显示器决定实时采集的实际画面更新速度。");
+	}
+
+	private bool TryReadFps(out int value)
+	{
+		if (int.TryParse(fps.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out value) && value >= 1 && value <= 120)
+		{
+			return true;
+		}
+		MessageBox.Show(this, "请输入 1 到 120 之间的整数帧率。", Text, MessageBoxButtons.OK, MessageBoxIcon.Asterisk);
+		fps.Focus();
+		return false;
 	}
 
 	private static void ConfigureDropDown(ComboBox control, params string[] items)
@@ -957,9 +1329,10 @@ internal sealed class StudioForm : Form
 			return;
 		}
 		bool capture = Exporter.EngineRunning(result.EnginePath);
-		if (item.Kind == "Web" && !capture)
+		bool flag = capture && LiveInteraction;
+		if ((item.Kind == "Web" || HasNativeInteraction) && !capture)
 		{
-			MessageBox.Show(this, "网页壁纸预览需要正在运行的 Wallpaper Engine。", Text, MessageBoxButtons.OK, MessageBoxIcon.Asterisk);
+			MessageBox.Show(this, "实时和 X 交互预览需要正在运行的 Wallpaper Engine。", Text, MessageBoxButtons.OK, MessageBoxIcon.Asterisk);
 			return;
 		}
 		int num = (int)width.Value;
@@ -977,13 +1350,15 @@ internal sealed class StudioForm : Form
 			Width = ScaledDimension(num, ratio),
 			Height = ScaledDimension(num2, ratio),
 			Seconds = 1m,
-			Fps = 12,
-			FrameTime = frame.Value,
+			Fps = 30,
+			FrameTime = (flag ? 0m : frame.Value),
 			Image = true,
 			Capture = capture,
-			PointerX = ((capture && pointer.HasValue) ? new double?(pointer.Value.X) : ((double?)null)),
-			PointerY = ((capture && pointer.HasValue) ? new double?(pointer.Value.Y) : ((double?)null)),
-			HoldPointer = (pointerMode.SelectedIndex == 1)
+			PointerX = ((capture && !flag && pointer.HasValue) ? new double?(pointer.Value.X) : ((double?)null)),
+			PointerY = ((capture && !flag && pointer.HasValue) ? new double?(pointer.Value.Y) : ((double?)null)),
+			HoldPointer = (pointerMode.SelectedIndex == 1),
+			NativeProperties = (capture ? NativePropertyJson() : null),
+			BeforeCapture = (flag ? new Action<IntPtr, CancellationToken>(WaitForLiveCapture) : null)
 		};
 		BeginOperation(isRender: true, "正在渲染壁纸预览…");
 		CancellationToken token = operation.Token;
@@ -1003,7 +1378,7 @@ internal sealed class StudioForm : Form
 					}, token);
 				}, token);
 			}
-			catch (InvalidOperationException) when (capture && item.Kind == "Scene" && !pointer.HasValue)
+			catch (InvalidOperationException) when (capture && item.Kind == "Scene" && !HasNativeInteraction)
 			{
 				options.Capture = false;
 				await Task.Run(delegate
@@ -1020,7 +1395,7 @@ internal sealed class StudioForm : Form
 					SetPreview(new Bitmap(original));
 				}
 				nativePreview = options.Capture;
-				status.Text = (nativePreview ? "预览完成。点击画面可以选取鼠标交互位置。" : "便携渲染预览完成。");
+				status.Text = (nativePreview ? "预览完成。可在画面上拖出 X 区域或点击选点。" : "便携渲染预览完成。");
 				UpdatePointer();
 			}
 		}
@@ -1094,16 +1469,39 @@ internal sealed class StudioForm : Form
 		return new Rectangle((preview.ClientSize.Width - num2) / 2, (preview.ClientSize.Height - num3) / 2, num2, num3);
 	}
 
-	private void ChoosePoint(object sender, MouseEventArgs e)
+	private void StartRegion(object sender, MouseEventArgs e)
 	{
-		if (operation != null || !nativePreview || e.Button != MouseButtons.Left)
+		if (operation == null && nativePreview && !LiveInteraction && e.Button == MouseButtons.Left)
 		{
-			return;
+			Rectangle bounds = PreviewContent();
+			if (bounds.Contains(e.Location))
+			{
+				regionStart = (regionEnd = NormalizePoint(bounds, e.Location));
+				preview.Capture = true;
+				preview.Invalidate();
+			}
 		}
-		Rectangle rectangle = PreviewContent();
-		if (rectangle.Contains(e.Location))
+	}
+
+	private void MoveRegion(object sender, MouseEventArgs e)
+	{
+		if (regionStart.HasValue)
 		{
-			pointer = new PointF((float)(e.X - rectangle.Left) / (float)rectangle.Width, (float)(e.Y - rectangle.Top) / (float)rectangle.Height);
+			regionEnd = NormalizePoint(PreviewContent(), e.Location);
+			preview.Invalidate();
+		}
+	}
+
+	private void FinishRegion(object sender, MouseEventArgs e)
+	{
+		if (regionStart.HasValue && e.Button == MouseButtons.Left)
+		{
+			Rectangle bounds = PreviewContent();
+			regionEnd = NormalizePoint(bounds, e.Location);
+			RectangleF value = MakeRegion(regionStart.Value, regionEnd);
+			interactionRegion = ((value.Width * (float)bounds.Width >= 5f && value.Height * (float)bounds.Height >= 5f) ? new RectangleF?(value) : ((RectangleF?)null));
+			pointer = (interactionRegion.HasValue ? new PointF(value.Left + value.Width / 2f, value.Top + value.Height / 2f) : regionEnd);
+			AbortRegion();
 			if (mode.Items.Count > 1)
 			{
 				mode.SelectedIndex = 1;
@@ -1112,16 +1510,50 @@ internal sealed class StudioForm : Form
 		}
 	}
 
+	private static PointF NormalizePoint(Rectangle bounds, Point location)
+	{
+		return new PointF(Math.Max(0f, Math.Min(1f, (float)(location.X - bounds.Left) / (float)Math.Max(1, bounds.Width))), Math.Max(0f, Math.Min(1f, (float)(location.Y - bounds.Top) / (float)Math.Max(1, bounds.Height))));
+	}
+
+	private static RectangleF MakeRegion(PointF a, PointF b)
+	{
+		return RectangleF.FromLTRB(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Max(a.X, b.X), Math.Max(a.Y, b.Y));
+	}
+
+	private void AbortRegion()
+	{
+		regionStart = null;
+		preview.Capture = false;
+		preview.Invalidate();
+	}
+
+	private void ClearInteractionRegion()
+	{
+		pointer = null;
+		interactionRegion = null;
+		if (LiveInteraction)
+		{
+			pointerMode.SelectedIndex = 0;
+		}
+		AbortRegion();
+		status.Text = "已清除交互区域。";
+		UpdatePointer();
+	}
+
 	private void UpdatePointer()
 	{
-		preview.Cursor = (nativePreview ? Cursors.Cross : Cursors.Default);
+		preview.Cursor = ((nativePreview && !LiveInteraction) ? Cursors.Cross : Cursors.Default);
+		renderPreview.Text = (LiveInteraction ? "实时预览" : (pointer.HasValue ? "验证 X 效果" : "渲染预览"));
 		preview.Invalidate();
-		clearPoint.Enabled = operation == null && pointer.HasValue;
-		pointerMode.Enabled = operation == null && nativePreview;
-		if (pointer.HasValue)
+		if (LiveInteraction)
 		{
-			status.Text = string.Format("选点 {0:P0} × {1:P0} · {2} · 再点渲染预览可验证效果", pointer.Value.X, pointer.Value.Y, (pointerMode.SelectedIndex == 1) ? "按住左键" : "鼠标悬停");
+			status.Text = "实时模式将在小红车窗口内等待 F8。";
 		}
+		else if (pointer.HasValue)
+		{
+			status.Text = string.Format("{0} {1:P0} × {2:P0} · {3}", interactionRegion.HasValue ? "X 区域中心" : "X 选点", pointer.Value.X, pointer.Value.Y, (pointerMode.SelectedIndex == 1) ? "按住左键" : "鼠标悬停");
+		}
+		RefreshActions();
 	}
 
 	private void DrawPreview(object sender, PaintEventArgs e)
@@ -1131,17 +1563,39 @@ internal sealed class StudioForm : Form
 			string text = ((Selected == null) ? "从左侧选择壁纸" : "点击“渲染预览”查看壁纸画面");
 			TextRenderer.DrawText(e.Graphics, text, Font, preview.ClientRectangle, TextMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
 		}
-		else if (pointer.HasValue)
+		else
 		{
-			Rectangle rectangle = PreviewContent();
-			float x = (float)rectangle.Left + (float)rectangle.Width * pointer.Value.X;
-			float y = (float)rectangle.Top + (float)rectangle.Height * pointer.Value.Y;
-			using (Pen pen = new Pen(Color.Black, 4f))
+			if (LiveInteraction)
 			{
-				DrawCross(e.Graphics, pen, x, y);
+				return;
 			}
-			using Pen pen2 = new Pen(Color.White, 2f);
-			DrawCross(e.Graphics, pen2, x, y);
+			Rectangle rectangle = PreviewContent();
+			RectangleF? rectangleF = (regionStart.HasValue ? new RectangleF?(MakeRegion(regionStart.Value, regionEnd)) : interactionRegion);
+			if (rectangleF.HasValue)
+			{
+				RectangleF value = rectangleF.Value;
+				float x = (float)rectangle.Left + value.Left * (float)rectangle.Width;
+				float y = (float)rectangle.Top + value.Top * (float)rectangle.Height;
+				float num = value.Width * (float)rectangle.Width;
+				float num2 = value.Height * (float)rectangle.Height;
+				using (SolidBrush brush = new SolidBrush(Color.FromArgb(65, Accent)))
+				{
+					e.Graphics.FillRectangle(brush, x, y, num, num2);
+				}
+				using Pen pen = new Pen(Accent, 2f);
+				e.Graphics.DrawRectangle(pen, x, y, num, num2);
+			}
+			if (pointer.HasValue && !regionStart.HasValue)
+			{
+				float x2 = (float)rectangle.Left + (float)rectangle.Width * pointer.Value.X;
+				float y2 = (float)rectangle.Top + (float)rectangle.Height * pointer.Value.Y;
+				using (Pen pen2 = new Pen(Color.Black, 4f))
+				{
+					DrawCross(e.Graphics, pen2, x2, y2);
+				}
+				using Pen pen3 = new Pen(Color.White, 2f);
+				DrawCross(e.Graphics, pen3, x2, y2);
+			}
 		}
 	}
 

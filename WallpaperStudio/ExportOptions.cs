@@ -1,3 +1,6 @@
+using System;
+using System.Threading;
+
 namespace WallpaperStudio;
 
 internal sealed class ExportOptions
@@ -23,4 +26,10 @@ internal sealed class ExportOptions
 	public double? PointerY;
 
 	public bool HoldPointer;
+
+	public Action<IntPtr, CancellationToken> BeforeCapture;
+
+	public string NativeProperties;
+
+	public double? NativeCapturedFps;
 }
